@@ -65,6 +65,7 @@ export default function DashboardPage() {
     runs: []
   });
   const [featureImportance, setFeatureImportance] = useState([]);
+  const [featureImportanceMeta, setFeatureImportanceMeta] = useState(null);
   const [dataQuality, setDataQuality] = useState({
     missingPercent: 0,
     classImbalance: { hospital_a: 50, hospital_b: 50 },
@@ -256,16 +257,27 @@ export default function DashboardPage() {
         // Get latest model for feature importance (use filtered userModels)
         if (userModels && userModels.length > 0) {
           const latestModel = userModels[0];
-          const importanceData = await explainabilityAPI.getGlobalFeatureImportance(latestModel.id);
+          const importanceData = await explainabilityAPI.getGlobalFeatureImportance(latestModel.model_id || latestModel.id);
           
-          if (importanceData.feature_importance) {
+          if (importanceData.feature_importance?.length) {
+            // Use importance_pct (always a 0-100 share of the ranked set) rather
+            // than the raw importance value, since coef_-based models (e.g.
+            // logistic regression) aren't normalized to sum to 1 like tree
+            // models are — this keeps the dashboard bar chart math sane
+            // regardless of which model type produced it.
             const topFeatures = importanceData.feature_importance
               .slice(0, 4)
               .map(f => ({
                 name: f.feature || f.name,
-                score: f.importance >= 0 ? `+${f.importance.toFixed(2)}` : f.importance.toFixed(2)
+                score: (f.importance_pct / 100).toFixed(3),
+                modelName: importanceData.model_name,
+                trainedAt: importanceData.trained_at
               }));
             setFeatureImportance(topFeatures);
+            setFeatureImportanceMeta({
+              modelName: importanceData.model_name,
+              trainedAt: importanceData.trained_at
+            });
           }
         }
       } catch (err) {
@@ -671,9 +683,11 @@ export default function DashboardPage() {
             />
           </div>
 
-          <FeatureImportancePanel 
+          <FeatureImportancePanel
             compact
             features={featureImportance}
+            meta={featureImportanceMeta}
+            onViewAll={() => navigate('/features')}
           />
         </div>
         </div>{/* end z-index wrapper */}

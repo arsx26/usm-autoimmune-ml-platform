@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
 import logging
+import numpy as np
 
 from app.core.database import get_db
 from app.api.deps import get_current_active_user
@@ -14,6 +15,7 @@ from app.models.user import User
 from app.models.training_job import TrainingJob, JobStatus, JobType
 from app.services.shap_explainer_service import SHAPExplainerService
 from app.services.gemma_conversational_service import GemmaConversationalService
+from app.services.minio_service import get_minio_service
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -247,6 +249,165 @@ async def explain_by_job_id(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to generate explanation: {str(e)}"
         )
+
+
+def _compute_feature_importance(
+    job_id: str,
+    top_k: int,
+    db: Session,
+    current_user: User
+) -> Dict[str, Any]:
+    """
+    Shared implementation: GLOBAL feature importance for a completed
+    training job.
+
+    Unlike /explain/by-job (SHAP for one patient's prediction, requires
+    patient_data), this reads the model's own built-in
+    feature_importances_ / coef_ straight off the saved artifact — no
+    per-patient input needed, so it's cheap enough to drive a browsable
+    "Feature Importance" list across a user's own experiments.
+
+    Note: for stacking ensembles, the model doesn't expose per-biomarker
+    importances — we return the meta-learner's per-base-model weights
+    instead (clearly labeled via `source`), not fabricated feature values.
+
+    Used by both /feature-importance/by-job/{job_id} (the Feature
+    Importance page) and /global-importance/{model_id} (the dashboard
+    widget) — same job_id/model_id namespace (TrainingJob.job_id).
+    """
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Training job not found: {job_id}")
+
+    if job.status != JobStatus.COMPLETED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Job {job_id} is not completed (status: {job.status})"
+        )
+
+    # Researchers may only browse importance for their own jobs; admins see all.
+    if current_user.role != 'admin' and job.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only view feature importance for your own training jobs"
+        )
+
+    artifact_paths = job.artifact_paths or []
+    if not artifact_paths:
+        result_data = job.result or {}
+        single_path = result_data.get("model_artifact_path", "")
+        if single_path:
+            artifact_paths = [single_path]
+    if not artifact_paths:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No model artifacts found for job {job_id}. The model may not have been saved to MinIO."
+        )
+
+    first_path = artifact_paths[0]
+    parts = first_path.split("/")
+    if len(parts) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Unexpected artifact path format: {first_path}"
+        )
+    minio_model_name, minio_version = parts[0], parts[1]
+    feature_names = (job.result or {}).get('feature_names', [])
+
+    try:
+        minio = get_minio_service()
+        model = None
+        for fold_id in range(5):
+            try:
+                model = minio.load_model(minio_model_name, minio_version, fold_id=fold_id)
+                break
+            except Exception:
+                continue
+        if model is None:
+            model = minio.load_model(minio_model_name, minio_version)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Could not load model artifact for job {job_id}: {e}"
+        )
+
+    source = None
+    if hasattr(model, 'feature_importances_'):
+        importances = np.asarray(model.feature_importances_, dtype=float)
+        source = 'feature_importances_'
+    elif hasattr(model, 'coef_'):
+        coef = np.asarray(model.coef_, dtype=float)
+        importances = np.abs(coef[0]) if coef.ndim > 1 else np.abs(coef)
+        source = 'coef_'
+    elif hasattr(model, 'meta_weights') and model.meta_weights:
+        # StackingEnsemble: these are per-BASE-MODEL weights, not per-biomarker.
+        feature_names = list(model.meta_weights.keys())
+        importances = np.abs(np.asarray(list(model.meta_weights.values()), dtype=float))
+        source = 'ensemble_meta_weights'
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Model for job {job_id} ({minio_model_name}) does not expose feature/model importances."
+        )
+
+    if not feature_names or len(feature_names) != len(importances):
+        feature_names = [f"feature_{i}" for i in range(len(importances))]
+
+    total = float(np.sum(importances)) or 1.0
+    ranked = sorted(zip(feature_names, importances), key=lambda x: -abs(x[1]))[:top_k]
+
+    return {
+        "job_id": job_id,
+        "model_name": job.model_name or minio_model_name,
+        "job_type": job.job_type.value if job.job_type else None,
+        "trained_at": job.completed_at.isoformat() if job.completed_at else None,
+        "test_auc": job.test_auc,
+        "test_f1": job.test_f1,
+        "source": source,
+        "features": [
+            {
+                "feature": name,
+                "importance": float(val),
+                "importance_pct": round(float(abs(val) / total * 100), 2)
+            }
+            for name, val in ranked
+        ],
+    }
+
+
+@router.get("/feature-importance/by-job/{job_id}")
+async def get_feature_importance_by_job(
+    job_id: str,
+    top_k: int = 15,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """Feature Importance page: ranked features for one of the user's own completed jobs."""
+    return _compute_feature_importance(job_id, top_k, db, current_user)
+
+
+@router.get("/global-importance/{model_id}")
+async def get_global_feature_importance(
+    model_id: str,
+    top_k: int = 10,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    Dashboard widget: global feature importance for a model, keyed by the
+    same `model_id` the frontend already gets from GET /ml/models/list
+    (TrainedModelInfo.model_id == TrainingJob.job_id).
+
+    Response includes `feature_importance` (the shape the dashboard's
+    existing FeatureImportancePanel integration expects) alongside the
+    same fields `/feature-importance/by-job` returns.
+    """
+    result = _compute_feature_importance(model_id, top_k, db, current_user)
+    result["feature_importance"] = [
+        {"feature": f["feature"], "importance": f["importance"], "importance_pct": f["importance_pct"]}
+        for f in result["features"]
+    ]
+    return result
 
 
 # ============================================

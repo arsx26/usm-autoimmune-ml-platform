@@ -292,11 +292,9 @@ class StagingPreprocessingService:
                             elif method == 'median':
                                 fill_value = df[col].median()
                             else:  # mode
-                                mode_val = df[col].mode()
-                                fill_value = mode_val[0] if len(mode_val) > 0 else df[col].median()
+                                fill_value = self._safe_mode(df[col], fallback=df[col].median())
                         else:
-                            mode_val = df[col].mode()
-                            fill_value = mode_val[0] if len(mode_val) > 0 else 'Unknown'
+                            fill_value = self._safe_mode(df[col], fallback='Unknown')
                         
                         df.loc[row_id, col] = fill_value
                         changes.append(f"Filled {col} in row {row_id} with {method}: {fill_value}")
@@ -425,6 +423,27 @@ class StagingPreprocessingService:
             'message': f'Consolidated {len(duplicate_patients)} patients with duplicate records. Removed {rows_removed} duplicate rows.'
         }
     
+    def _safe_mode(self, series: pd.Series, fallback: Any = None) -> Any:
+        """
+        Compute Series.mode() without crashing on unhashable cell values.
+
+        Columns loaded from the JSONB staging table (import_preview_staging)
+        can contain dict/list values (e.g. nested OCR/NER extraction output),
+        which makes pandas' mode() raise "TypeError: unhashable type" even on
+        the default cleaning path. Stringify anything unhashable first so a
+        mode can always be computed, and fall back instead of raising.
+        """
+        try:
+            safe_series = series.map(
+                lambda v: str(v) if isinstance(v, (dict, list, set)) else v
+            )
+            mode_val = safe_series.mode()
+            if len(mode_val) > 0:
+                return mode_val.iloc[0]
+        except Exception as e:
+            logger.warning(f"_safe_mode: mode() failed, using fallback: {e}")
+        return fallback
+
     def _aggregate_latest(self, df: pd.DataFrame, patient_id_col: str) -> pd.DataFrame:
         """Keep most recent record per patient (by date columns)"""
         # Find date/timestamp columns
@@ -499,7 +518,7 @@ class StagingPreprocessingService:
                             if pd.api.types.is_numeric_dtype(non_null_values):
                                 merged_record[col] = non_null_values.mean()
                             else:
-                                merged_record[col] = non_null_values.mode().iloc[0] if len(non_null_values.mode()) > 0 else non_null_values.iloc[0]
+                                merged_record[col] = self._safe_mode(non_null_values, fallback=non_null_values.iloc[0])
                 
                 aggregated_records.append(merged_record)
         
@@ -564,13 +583,13 @@ class StagingPreprocessingService:
                     elif method == 'median':
                         df[col].fillna(df[col].median(), inplace=True)
                     elif method == 'mode':
-                        mode_val = df[col].mode()
-                        if len(mode_val) > 0:
-                            df[col].fillna(mode_val[0], inplace=True)
+                        fill_value = self._safe_mode(df[col])
+                        if fill_value is not None:
+                            df[col].fillna(fill_value, inplace=True)
                 else:  # Categorical
-                    mode_val = df[col].mode()
-                    if len(mode_val) > 0:
-                        df[col].fillna(mode_val[0], inplace=True)
+                    fill_value = self._safe_mode(df[col])
+                    if fill_value is not None:
+                        df[col].fillna(fill_value, inplace=True)
         
         elif method == 'ffill':
             df[cols_to_process] = df[cols_to_process].fillna(method='ffill')

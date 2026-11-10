@@ -1,0 +1,207 @@
+# November 2026 Fix Plan — Stakeholder Feedback (Oct 6 + Oct 29)
+
+**Context:** Development started January 2026. A demo was shown in April 2026, at
+which point we were still waiting on (1) real usable data — only 1 CSV was
+provided, PDFs were sourced externally by us, (2) UI/UX comments, (3) real usable
+data, and (4) flow comments from the stakeholders. The demo was well received and
+a document handoff was promised, but the stakeholders did not respond again until
+November 2026 (7 months later), via two rounds of feedback (Oct 6 data-cleaning
+report, and Oct 29 consolidated list of 7 issues).
+
+**Plan:** fix what we can before the next meeting (6 days out from Nov 10 2026),
+show them what's working on a clean account, hand it over for their own trial,
+then scope the rest based on their comments.
+
+Next meeting: **6 days from 2026-11-10**.
+
+---
+
+## Status legend
+- ✅ **Fixed** — code changed, done in this pass
+- 🟡 **Partial / needs their input** — real gap, but needs a decision from them before more work is justified
+- ⛔ **Not started** — net-new feature or out of scope for this pass
+
+---
+
+## 1. Data Cleaning Error ✅ Fixed
+
+**Reported:** Data cleaning fails even with default settings (demo'd Oct 6, 2026).
+
+**Root cause:** `app/services/staging_preprocessing_service.py` called
+`Series.mode()` unconditionally on any categorical/object-dtype column with
+missing values — regardless of which cleaning method the user picked. Columns
+loaded from the JSONB staging table (`import_preview_staging`) can contain
+dict/list values (e.g. nested OCR/NER extraction output), which makes
+`mode()` raise `TypeError: unhashable type`. This hit the "default settings"
+path too, not just edge cases.
+
+**Fix:** Added `_safe_mode()` helper that stringifies unhashable values before
+computing mode, with a safe fallback instead of raising. Applied at all three
+call sites: `clean_selected_rows()`, `handle_missing_values()`, and
+`_aggregate_merge()` (same bug family, same file).
+
+**Files changed:**
+- `app/services/staging_preprocessing_service.py`
+
+---
+
+## 2. Access to a Trainable Model 🟡 Partial
+
+**Reported:** Doctors want access to an already-trainable model to evaluate
+binning effectiveness with limited data, and to test core functionality.
+
+**Finding:** No pretrained/demo model exists anywhere in the codebase — every
+path (including the Clinical Scorecard feature where binning is actually
+exercised) requires a `model_name`/`job_id` from a completed full training
+run first. Dataset size is not actually a hard blocker in validation (only a
+warning under 100 samples) — the real gate is "must fully train before you
+can see anything."
+
+**What we're doing for this pass:** Running one real training job end-to-end
+on existing data (the 1 CSV + any OCR-processed PDFs), on a clean account, so
+there's a concrete, inspectable artifact to hand over — deliberately on a
+small dataset, since that's what the platform's low-data design is meant to
+demonstrate.
+
+**Needs their input before further work:**
+- What sample size should the demo realistically target?
+- Static artifact to inspect, or something they can retrain live themselves?
+- Single shared demo account, or something reusable per doctor?
+
+---
+
+## 3. Feature Importance View Not Clickable ✅ Fixed
+
+**Reported:** Feature Importance view isn't clickable; want to click into all
+experiments, or at least their own data.
+
+**Root cause:** `FeatureImportancePage.jsx` rendered entirely hardcoded mock
+data — rows showed a chevron implying drill-down but had no `onClick` at all,
+and the disease/model dropdowns updated state that nothing read. Separately,
+the dashboard widget (`FeatureImportancePanel.jsx`) was wired to call
+`GET /ml/global-importance/{modelId}`, which never existed on the backend, so
+it silently fell back to hardcoded mock numbers on every load; it also read
+`latestModel.id`, but the backend field is `model_id`, so the call was broken
+twice over.
+
+**Fix:**
+- Added a new backend capability: `GET /ml/feature-importance/by-job/{job_id}`
+  reads the model's own `feature_importances_`/`coef_` straight off the saved
+  MinIO artifact (fast — no per-patient SHAP computation needed). For stacking
+  ensembles, which don't expose per-biomarker importance, it returns the
+  meta-learner's per-base-model weights instead, clearly labeled — not
+  fabricated feature values.
+- Added `GET /ml/global-importance/{model_id}` as a thin alias over the same
+  logic, matching the path/shape the dashboard widget's existing (dead)
+  integration already expected, so that pre-written code now actually works.
+- Rebuilt `FeatureImportancePage.jsx` to list the user's own completed
+  training jobs (via the existing, already-scoped `/ml/training-history`),
+  make them clickable, and show real ranked features for whichever one is
+  selected. Added a working CSV export; "Recalculate" now re-fetches live.
+- Fixed `FeatureImportancePanel.jsx`'s two dead "View All" buttons to
+  navigate to the full page, and replaced its hardcoded "Model Trained: 1
+  hour ago" / fabricated dataset name with real data (or an honest empty
+  state when there's no trained model yet).
+- Fixed the `latestModel.id` → `latestModel.model_id` bug in
+  `DashboardPage.jsx` that was silently breaking the existing call.
+
+**Files changed:**
+- `app/api/endpoints/explainability.py`
+- `frontend/src/pages/FeatureImportancePage.jsx`
+- `frontend/src/components/dashboard/FeatureImportancePanel.jsx`
+- `frontend/src/pages/DashboardPage.jsx`
+- `frontend/src/services/api.js`
+
+**Scope note:** cross-user visibility ("see how all uploaded data appears"
+for everyone, not just their own) was not built — the ask was ambiguous
+between that and "at least see our own," and per-user scoping is what the
+rest of the platform already does. Flagged for their input.
+
+---
+
+## 4. Data Preparation Flow & Error Handling 🟡 Partial — not started this pass
+
+**Reported:** No "Next" button/status indicator during Data Preparation
+stages; errors don't halt the process until the very end (training fails).
+
+**Finding:**
+- If a user runs the four individual preprocessing steps (filtration /
+  imputation / winsorization / standardization) instead of the one-click
+  "Quick Start" button, `preprocessingStep` never reaches `'complete'`, so
+  the "Next" button never renders — silent dead end
+  (`frontend/src/pages/DataPreparationPage.jsx`).
+- The Validation tab has no explicit "Next" button at all; progression
+  relies solely on an auto-advance effect.
+- Backend validation (`app/services/ml_data_validator.py`) treats most data
+  problems as warnings only (`can_proceed: True`), so a bad dataset can reach
+  model `.fit()` time before failing — matches the reported behavior.
+
+**Decision needed before fixing:** should "Next" appear per-step, or only
+after the full pipeline (today's Quick Start behavior)? And should a hard
+stop apply to any validation issue, or only above some severity? Deferred to
+their comments rather than guessing twice.
+
+---
+
+## 5. Collaborative Group Workspace ⛔ Not started — net-new feature
+
+**Reported:** Shared workspace for the team to upload data, see others'
+uploads, and train collaboratively — said to be part of the original plan.
+
+**Finding:** Confirmed fully absent, not partially built. No `Group` /
+`Team` / `Workspace` concept anywhere in the data model — `User` has only a
+flat `role` string, and every resource (`datasets`, `uploaded_files`,
+`training_jobs`, etc.) is owned by a single `user_id` with no sharing
+mechanism at all.
+
+**Needs their input:** confirm where this was documented as in-scope
+originally, and what the actual collaboration need is (shared datasets?
+shared training runs? just visibility into teammates' uploads?) before
+scoping new tables/migrations.
+
+---
+
+## 6. Binning Section 🟡 Partial — same gate as #2
+
+**Reported:** Binning section seems not fully integrated.
+
+**Finding:** The binning implementation itself (`app/ml/scorecard/dynamic_binning.py`)
+is real and complete — 5 strategies, not a stub. But it's wired into exactly
+one feature: Clinical Scorecard, which itself requires an existing trained
+model (same gate as item #2). It's never used by the main training/feature
+engineering pipeline.
+
+**Not attempted this pass** — exposing binning as a standalone sandbox
+feature independent of full training is effectively the same ask as #2
+("access to a trainable model"), so it's deferred to the same conversation
+rather than solved twice.
+
+---
+
+## 7. Data Processing Code for Ethical Clearance 🟡 Ready to send, pending format confirmation
+
+**Reported:** Need the data processing code/documentation for an ethical
+clearance application.
+
+**What we have:** a compiled list of the ingestion → schema validation →
+Layer-5 cleaning → anonymization → provenance → Layer-6 ML preprocessing/
+feature-engineering/binning pipeline, file by file, with a one-line
+description of what each does. Costs nothing to send — independent of the
+rest of this fix pass, and may be blocking something on their end.
+
+**Needs confirmation:** do they need raw source files, a written pipeline
+description/diagram, or both — and is there an IRB/ethics template dictating
+the level of detail required?
+
+---
+
+## Before the meeting
+
+- [ ] Clean up the demo account's training history (no stuck/failed jobs
+      visible) before handing it over.
+- [ ] Run one real training job on existing data so Feature Importance has
+      something to show.
+- [ ] Send the ethics-clearance file list ahead of the meeting, independent
+      of the rest.
+- [ ] Walk through the platform ourselves end-to-end before they do, to
+      catch anything else that would be a dead end on first contact.

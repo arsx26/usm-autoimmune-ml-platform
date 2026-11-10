@@ -905,6 +905,18 @@ export const mlAPI = {
   },
 
   /**
+   * Get GLOBAL feature importance for a completed training job
+   * (model's own feature_importances_/coef_, not a per-patient SHAP call).
+   * @param {string} jobId - Training job ID (from getTrainingHistory)
+   * @param {number} topK - Max number of ranked features to return
+   * @returns {Promise<Object>} { job_id, model_name, source, features: [{feature, importance, importance_pct}] }
+   */
+  getFeatureImportanceByJob: async (jobId, topK = 15) => {
+    const response = await api.get(`/ml/feature-importance/by-job/${jobId}`, { params: { top_k: topK } });
+    return response.data;
+  },
+
+  /**
    * Run LASSO feature selection
    * @param {string} datasetId - Dataset ID
    * @param {number} lambda - Lambda value (alpha) for LASSO

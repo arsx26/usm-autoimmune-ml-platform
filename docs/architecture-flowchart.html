@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MyAria-i / USM Autoimmune ML Platform — Architecture Flowchart</title>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<style>
+  :root{
+    --bg:#f7f8fa; --panel:#ffffff; --border:#e2e5ea; --text:#1b1f27; --muted:#5b6472;
+    --accent:#3b5bdb; --accent-soft:#e8ecff; --code-bg:#f0f2f6;
+  }
+  @media (prefers-color-scheme: dark){
+    :root{
+      --bg:#0f1218; --panel:#171b24; --border:#2a3040; --text:#e7e9ee; --muted:#9aa3b2;
+      --accent:#7c94ff; --accent-soft:#20264a; --code-bg:#1c2130;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0f1218; --panel:#171b24; --border:#2a3040; --text:#e7e9ee; --muted:#9aa3b2;
+    --accent:#7c94ff; --accent-soft:#20264a; --code-bg:#1c2130;
+  }
+  :root[data-theme="light"]{
+    --bg:#f7f8fa; --panel:#ffffff; --border:#e2e5ea; --text:#1b1f27; --muted:#5b6472;
+    --accent:#3b5bdb; --accent-soft:#e8ecff; --code-bg:#f0f2f6;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5;
+  }
+  header{
+    padding:28px clamp(16px,4vw,48px) 18px;
+    border-bottom:1px solid var(--border);
+    background:var(--panel);
+  }
+  header h1{margin:0 0 6px; font-size:1.5rem;}
+  header p{margin:0; color:var(--muted); font-size:0.95rem; max-width:70ch;}
+  .badges{display:flex; gap:8px; flex-wrap:wrap; margin-top:12px;}
+  .badge{
+    font-size:0.75rem; padding:3px 10px; border-radius:999px;
+    background:var(--accent-soft); color:var(--accent); border:1px solid var(--border);
+    white-space:nowrap;
+  }
+  main{padding:24px clamp(16px,4vw,48px) 60px; max-width:1400px; margin:0 auto;}
+  nav.tabs{
+    display:flex; gap:6px; flex-wrap:wrap; margin-bottom:20px;
+    position:sticky; top:0; background:var(--bg); padding:10px 0; z-index:5;
+  }
+  nav.tabs button{
+    font:inherit; font-size:0.85rem; padding:8px 14px; border-radius:8px;
+    border:1px solid var(--border); background:var(--panel); color:var(--text);
+    cursor:pointer; transition:background .15s, border-color .15s;
+  }
+  nav.tabs button:hover{border-color:var(--accent);}
+  nav.tabs button.active{background:var(--accent); color:#fff; border-color:var(--accent);}
+  section.panel{
+    display:none;
+    background:var(--panel); border:1px solid var(--border); border-radius:12px;
+    padding:20px clamp(12px,3vw,28px); margin-bottom:20px;
+  }
+  section.panel.active{display:block;}
+  section.panel h2{margin-top:0; font-size:1.15rem;}
+  section.panel .desc{color:var(--muted); font-size:0.9rem; margin-bottom:16px; max-width:80ch;}
+  .diagram-scroll{
+    overflow-x:auto; overflow-y:hidden; border:1px solid var(--border); border-radius:8px;
+    background:var(--code-bg); padding:16px;
+  }
+  .diagram-scroll .mermaid{min-width:600px;}
+  .legend{
+    display:flex; gap:14px; flex-wrap:wrap; margin-top:14px; font-size:0.8rem; color:var(--muted);
+  }
+  .legend span{display:inline-flex; align-items:center; gap:6px;}
+  .swatch{width:12px; height:12px; border-radius:3px; display:inline-block;}
+  .caveats{
+    background:var(--panel); border:1px solid var(--border); border-radius:12px;
+    padding:20px clamp(12px,3vw,28px);
+  }
+  .caveats h2{margin-top:0; font-size:1.15rem;}
+  .caveats ul{margin:0; padding-left:20px; font-size:0.9rem; color:var(--text);}
+  .caveats li{margin-bottom:10px;}
+  .caveats li b{color:var(--accent);}
+  footer{
+    text-align:center; color:var(--muted); font-size:0.8rem; padding:20px;
+  }
+  a{color:var(--accent);}
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🧬 MyAria-i — USM Autoimmune ML Platform</h1>
+  <p>Architecture flowchart covering frontend, backend, database, ML/AI (tabular ensemble + Dr. Myra + OCR), and security. Companion to <code>docs/PLATFORM_ARCHITECTURE.md</code>.</p>
+  <div class="badges">
+    <span class="badge">React 18 + Vite</span>
+    <span class="badge">FastAPI</span>
+    <span class="badge">PostgreSQL 15</span>
+    <span class="badge">MinIO</span>
+    <span class="badge">Gemma-4-E4B (Dr. Myra)</span>
+    <span class="badge">Qwen3-VL OCR</span>
+    <span class="badge">JWT + RBAC</span>
+    <span class="badge">Docker Compose</span>
+  </div>
+</header>
+
+<main>
+  <nav class="tabs" id="tabs">
+    <button data-target="journey" class="active">User Journey (Login → Logout)</button>
+    <button data-target="system">System Architecture</button>
+    <button data-target="predict">Prediction Flow</button>
+    <button data-target="ingest">Data Ingestion → Training</button>
+    <button data-target="auth">Auth & Security</button>
+    <button data-target="erd">Database ERD</button>
+  </nav>
+
+  <section class="panel active" id="journey">
+    <h2>0. User Journey — Login to End of Session</h2>
+    <p class="desc">The full path a user takes through MyAria-i: authenticating, landing on the dashboard, and branching into the platform's five functional areas (data prep, EDA, modeling, prediction, insights) before ending the session. Routes reflect the actual React Router paths in <code>frontend/src/App.jsx</code>.</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TD
+    Start(["User opens app"]) --> Check{"Valid access<br/>token in localStorage?"}
+    Check -->|No| Login["/login<br/>Login Page"]
+    Check -->|Yes| Dashboard
+
+    Login --> Submit["Enter credentials<br/>POST /auth/login"]
+    Submit --> Valid{"Valid?"}
+    Valid -->|No| LoginErr["Show error<br/>(invalid credentials)"] --> Login
+    Valid -->|Yes| Tokens["Store access + refresh tokens<br/>redirect to /"]
+    Tokens --> Dashboard
+
+    Login -.->|"New user"| Signup["/signup<br/>Sign Up Page"] --> Login
+    Login -.->|"Forgot password"| Forgot["/forgot-password"] --> Login
+
+    Dashboard["/dashboard (Mission Control)<br/>overview: recent jobs, datasets, quick actions"]
+    Dashboard --> Choice{"What does the<br/>user want to do?"}
+
+    subgraph DataPrep["Data Preparation"]
+        DP1["/data-preparation<br/>Data Pipeline Page — upload CSV/Excel<br/>or scanned documents"]
+        DP2["/data-cleaning<br/>Data Cleaning Page"]
+        DP3["/data-catalog<br/>Data Catalog — browse uploaded datasets"]
+        DP4["/ml-preparation/:id<br/>ML Preparation Queue"]
+        DP1 --> DP2 --> DP4
+        DP3 --> DP4
+    end
+
+    subgraph EDA["Explore & Label"]
+        E1["/eda-workbench/:id<br/>EDA Workbench — univariate/bivariate,<br/>outliers, quality report"]
+        E2["/data-quality/:id<br/>Data Quality Detail"]
+        E3["Labeling workflow<br/>(manual / rule-based / auto-label)"]
+        E1 --> E2 --> E3
+    end
+
+    subgraph Modeling["Model Training"]
+        M1["/training<br/>Training Jobs Page — start/monitor jobs"]
+        M2["/tuning<br/>Hyperparameter Tuning (Optuna)"]
+        M3["/models<br/>Model Registry"]
+        M4["/model-comparison<br/>Model Comparison"]
+        M1 --> M2 --> M3 --> M4
+    end
+
+    subgraph Predict["Prediction"]
+        P1["/classifier<br/>Patient Classifier — single prediction"]
+        P2["/batch-prediction<br/>Batch Prediction — dataset-driven"]
+        P3["/predictions-history<br/>Predictions History"]
+        P1 --> P3
+        P2 --> P3
+    end
+
+    subgraph Insight["Explainability & Insight"]
+        I1["/scorecard<br/>Clinical Scorecard"]
+        I2["/explainability<br/>Model Explainability (SHAP)"]
+        I3["/features<br/>Feature Importance"]
+        I4["ChatbotWidget<br/>Ask Dr. Myra to explain a result"]
+        I1 --> I2 --> I3
+        I2 -.-> I4
+    end
+
+    subgraph Ops["Monitoring & Account"]
+        O1["/experiments<br/>Experiment Log"]
+        O2["/compute<br/>Compute Monitor (GPU/CPU load)"]
+        O3["/repository<br/>Data Repository"]
+        O4["/profile<br/>User Profile & sessions"]
+    end
+
+    Choice -->|"Upload / prep data"| DataPrep
+    Choice -->|"Explore / label data"| EDA
+    Choice -->|"Train a model"| Modeling
+    Choice -->|"Predict for a patient"| Predict
+    Choice -->|"Understand a result"| Insight
+    Choice -->|"Monitor / manage account"| Ops
+
+    DataPrep --> EDA
+    EDA --> Modeling
+    Modeling --> Predict
+    Predict --> Insight
+
+    DataPrep -.->|"back to overview"| Dashboard
+    EDA -.->|"back to overview"| Dashboard
+    Modeling -.->|"back to overview"| Dashboard
+    Predict -.->|"back to overview"| Dashboard
+    Insight -.->|"back to overview"| Dashboard
+    Ops -.->|"back to overview"| Dashboard
+
+    Dashboard --> LogoutChoice{"Session ends?"}
+    LogoutChoice -->|"Continue working"| Choice
+    LogoutChoice -->|"Logout"| Logout["POST /auth/logout<br/>clear tokens"]
+    LogoutChoice -->|"Token expires,<br/>refresh fails"| ForceLogout["Auto-redirect to /login"]
+    Logout --> SessionEnd(["Session ended"])
+    ForceLogout --> SessionEnd
+</pre>
+    </div>
+    <div class="legend">
+      <span><span class="swatch" style="background:#3b5bdb"></span>Auth (login/signup/logout)</span>
+      <span><span class="swatch" style="background:#0ca678"></span>Core workflow stages</span>
+      <span><span class="swatch" style="background:#9c36b5"></span>Dashboard = always-reachable hub</span>
+    </div>
+  </section>
+
+  <section class="panel" id="system">
+    <h2>1. System Architecture</h2>
+    <p class="desc">Full request path from the React SPA through the (optional) nginx reverse proxy, FastAPI routers, service layer, ML core, and storage (Postgres + MinIO + local volumes).</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TB
+    subgraph Client["Client"]
+        Browser["Browser<br/>(React 18 + Vite SPA)"]
+    end
+
+    subgraph FE["Frontend Layer"]
+        Router["React Router v6<br/>ProtectedRoute guard"]
+        Pages["Pages: Dashboard · Data Pipeline · EDA Workbench<br/>Training Jobs · Model Registry · Batch Prediction<br/>Predictions History · Scorecard · Explainability<br/>Patient Classifier · Admin"]
+        Chat["ChatbotWidget<br/>(Dr. Myra UI)"]
+        ApiClient["Axios client (api.js)<br/>Bearer token + auto-refresh on 401"]
+    end
+
+    subgraph Proxy["Reverse Proxy (prod only)"]
+        Nginx["nginx :8080<br/>routes /api/v1/* -> fastapi<br/>everything else -> frontend"]
+    end
+
+    subgraph BE["Backend — FastAPI (app/main.py)"]
+        MW["Middleware:<br/>CORS allow-list · RateLimitMiddleware · AuditLoggingMiddleware"]
+        AuthR["/api/v1/auth<br/>register · login · refresh · logout · sessions"]
+        IngestR["/api/v1/flexible, /upload, /unstructured<br/>data ingestion + OCR pipeline"]
+        EdaR["/api/v1/eda<br/>EDA & preprocessing"]
+        LabelR["/api/v1/labeling<br/>manual · rule-based · auto"]
+        TrainR["/api/v1/ml (training.py)<br/>train base models, ensemble, full pipeline"]
+        InferR["/api/v1/ml (inference.py)<br/>predict · batch · ensemble · by-dataset"]
+        ExplainR["/api/v1/ml (explainability.py)<br/>SHAP explain + Dr. Myra /chat"]
+        ScoreR["/api/v1/ml (scorecard.py)<br/>clinical scorecard + model comparison"]
+        AdminR["/api/v1/admin, /categories, /patients<br/>administration, RBAC-gated"]
+    end
+
+    subgraph Services["Service Layer (app/services)"]
+        MLInfer["MLInferenceService<br/>loads model+metadata, feature pipeline, predict_proba"]
+        SHAP["SHAPExplainerService"]
+        Gemma["GemmaConversationalService<br/>Dr. Myra — Gemma-4-E4B, CPU-only<br/>hardcoded guardrails vs LLM output"]
+        Qwen["QwenOCRService<br/>Qwen3-VL-2B — document OCR"]
+        FlexPipe["Flexible ingestion pipeline<br/>file_parser · column_mapper · data_transformer"]
+        MinIOSvc["MinIOService client"]
+    end
+
+    subgraph MLCore["ML Core (app/ml)"]
+        BaseModels["13 base algorithms<br/>(XGBoost, LightGBM, CatBoost, RF, SVM, ...)"]
+        Ensemble["StackingEnsemble<br/>meta-learner: Logistic Regression"]
+        FeatEng["FeatureEngineeringPipeline<br/>from_config().transform()"]
+    end
+
+    subgraph Data["Data & Storage"]
+        Postgres[("PostgreSQL 15<br/>users · patients · diagnoses · datasets<br/>training_jobs · ocr_jobs · predictions · audit_logs")]
+        MinIO[("MinIO (S3-compatible)<br/>trained model binaries (.pkl) + metadata JSON")]
+        FS[("Local volumes<br/>/data /models /logs")]
+    end
+
+    Browser --> Router --> Pages
+    Pages --> ApiClient
+    Chat --> ApiClient
+    ApiClient -->|"HTTPS/relative /api/v1/*"| Nginx
+    Nginx --> MW
+    ApiClient -.->|"dev: direct :8001"| MW
+
+    MW --> AuthR & IngestR & EdaR & LabelR & TrainR & InferR & ExplainR & ScoreR & AdminR
+
+    IngestR --> FlexPipe
+    IngestR --> Qwen
+    TrainR --> BaseModels --> Ensemble
+    TrainR --> MinIOSvc
+    InferR --> MLInfer --> FeatEng
+    MLInfer --> MinIOSvc
+    ExplainR --> SHAP
+    ExplainR --> Gemma
+    Gemma -.->|"context: prediction + SHAP"| MLInfer
+
+    AuthR --> Postgres
+    IngestR --> Postgres
+    EdaR --> Postgres
+    LabelR --> Postgres
+    TrainR --> Postgres
+    InferR --> Postgres
+    ScoreR --> Postgres
+    AdminR --> Postgres
+    MinIOSvc --> MinIO
+    Qwen --> FS
+    Gemma --> FS
+</pre>
+    </div>
+    <div class="legend">
+      <span><span class="swatch" style="background:#3b5bdb"></span>Frontend</span>
+      <span><span class="swatch" style="background:#0ca678"></span>Backend / API</span>
+      <span><span class="swatch" style="background:#e8590c"></span>ML services & core</span>
+      <span><span class="swatch" style="background:#9c36b5"></span>Data & storage</span>
+    </div>
+  </section>
+
+  <section class="panel" id="predict">
+    <h2>2. End-to-End Prediction Flow</h2>
+    <p class="desc">From a clinician entering patient data to receiving a prediction, a SHAP explanation, and an optional Dr. Myra natural-language interpretation.</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+sequenceDiagram
+    actor U as Clinician/Researcher
+    participant FE as React Frontend
+    participant API as FastAPI (/api/v1/ml)
+    participant Infer as MLInferenceService
+    participant M as MinIO (models+metadata)
+    participant DB as PostgreSQL
+    participant SHAP as SHAP Explainer
+    participant Myra as Dr. Myra (Gemma)
+
+    U->>FE: Enter/select patient data
+    FE->>API: POST /predict (Bearer JWT)
+    API->>API: Auth check, rate limit, audit log
+    API->>Infer: predict_single(data, model_name, version)
+    Infer->>M: Load model binary + metadata
+    Infer->>Infer: FeatureEngineeringPipeline.transform()
+    Infer->>Infer: Apply scaler, align feature columns
+    Infer->>Infer: predict_proba() (single/ensemble/stacking)
+    Infer->>DB: Persist ModelPrediction record
+    Infer-->>API: class, probabilities, confidence
+    API-->>FE: Prediction result JSON
+    FE-->>U: Show prediction + confidence
+
+    opt Explain result
+        FE->>API: POST /explain (same input)
+        API->>SHAP: compute_shap_values()
+        SHAP-->>FE: Waterfall / top-feature contributions
+    end
+
+    opt Ask Dr. Myra
+        FE->>API: POST /ml/chat (message + prediction context)
+        API->>Myra: chat(message, context)
+        Myra->>Myra: Guardrail check (identity / tech-stack refusal)
+        Myra-->>API: Natural-language explanation
+        API-->>FE: Chat response
+    end
+</pre>
+    </div>
+  </section>
+
+  <section class="panel" id="ingest">
+    <h2>3. Data Ingestion → Training Pipeline</h2>
+    <p class="desc">Structured (CSV/Excel) and unstructured (scanned reports via Qwen3-VL OCR) inputs both converge into a common staging → EDA → preprocessing → labeling → versioned dataset → training pipeline.</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart LR
+    A["Upload CSV/Excel<br/>or scanned document"] --> B{"Structured or<br/>Unstructured?"}
+    B -->|Structured| C["Flexible import service<br/>file_parser -> column_mapper -> data_transformer"]
+    B -->|Unstructured| D["Qwen3-VL OCR<br/>-> enhanced_ner<br/>-> unstructured_to_tabular_service"]
+    C --> E["Preview & Staging<br/>(ImportPreviewStaging)"]
+    D --> E
+    E --> F["EDA Workbench<br/>univariate/bivariate, outliers, quality report"]
+    F --> G["Preprocessing<br/>missing values, encode, normalize, winsorize"]
+    G --> H["Labeling<br/>manual / rule-based / auto-label"]
+    H --> I["Dataset Versioning<br/>(dataset_schemas, DatasetVersion)"]
+    I --> J["Training Job<br/>train/base-model, train/ensemble, train/full-pipeline"]
+    J --> K["13 base models<br/>+ Optuna tuning"]
+    K --> L["StackingEnsemble<br/>meta-learner"]
+    L --> M["Model + metadata<br/>saved to MinIO, versioned"]
+    M --> N["Ready for /predict"]
+</pre>
+    </div>
+  </section>
+
+  <section class="panel" id="auth">
+    <h2>4. Authentication & Security Flow</h2>
+    <p class="desc">JWT access/refresh token lifecycle, middleware chain (CORS → rate limiting → audit logging → auth → RBAC), and global logout via token versioning.</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+flowchart TB
+    L["POST /auth/login<br/>(OAuth2 password form)"] --> V{"Credentials valid?<br/>bcrypt check"}
+    V -->|No| R1["401 Unauthorized"]
+    V -->|Yes| T["Issue Access Token (JWT, 60min)<br/>+ Refresh Token (7 days, stored in DB)"]
+    T --> Store["Frontend stores tokens in localStorage"]
+    Store --> Req["Subsequent requests:<br/>Authorization: Bearer &lt;access_token&gt;"]
+    Req --> MW1["CORS allow-list check"]
+    MW1 --> MW2["RateLimitMiddleware<br/>per-path, per-IP sliding window"]
+    MW2 --> MW3["AuditLoggingMiddleware<br/>logs to audit_logs / data_access_logs"]
+    MW3 --> Dep["get_current_user()<br/>verify JWT sig, check RevokedToken blacklist,<br/>check token_version matches User"]
+    Dep --> Role{"require_role() /<br/>require_admin?"}
+    Role -->|Insufficient| R2["403 Forbidden"]
+    Role -->|OK| Handler["Route handler executes"]
+
+    Req -->|"401 (expired)"| Refresh["POST /auth/refresh"]
+    Refresh --> RotCheck{"Refresh token valid<br/>& not revoked?"}
+    RotCheck -->|Yes| Rotate["Revoke old, issue new pair"]
+    RotCheck -->|No| Logout["Clear tokens, redirect /login"]
+    Rotate --> Store
+
+    Logout2["POST /auth/logout-all"] --> Bump["Bump user.token_version<br/>-> invalidates ALL existing access tokens"]
+</pre>
+    </div>
+  </section>
+
+  <section class="panel" id="erd">
+    <h2>5. Database Entity Overview</h2>
+    <p class="desc">Postgres holds relational/job metadata only — trained model binaries and their feature-pipeline metadata live in MinIO, referenced by name/version.</p>
+    <div class="diagram-scroll">
+<pre class="mermaid">
+erDiagram
+    USERS ||--o{ REFRESH_TOKENS : issues
+    USERS ||--o{ PATIENTS : creates
+    USERS ||--o{ TRAINING_JOBS : starts
+    USERS ||--o{ AUDIT_LOGS : generates
+    PATIENTS ||--o{ DIAGNOSES : has
+    PATIENTS ||--o{ LAB_RESULTS_FLEXIBLE : has
+    PATIENTS ||--o{ DISEASE_SPECIFIC_DATA : has
+    DIAGNOSES }o--o{ DIAGNOSIS_CATEGORY_MAPPINGS : maps_to
+    DIAGNOSIS_CATEGORY_MAPPINGS }o--|| DIM_DISEASE_CATEGORIES : references
+    DATASETS ||--o{ EDA_REPORTS : generates
+    DATASETS ||--o{ DATASET_SCHEMAS : versioned_by
+    UPLOADED_FILES ||--o{ DATA_INGESTION_AUDIT : tracked_by
+    TRAINING_JOBS ||--o{ MODEL_PREDICTIONS : produces
+    LAB_TEST_DEFINITIONS ||--o{ LAB_RESULTS_FLEXIBLE : defines
+    USERS ||--o{ OCR_JOBS : submits
+</pre>
+    </div>
+  </section>
+
+  <section class="caveats">
+    <h2>⚠️ Architectural caveats worth knowing</h2>
+    <ul>
+      <li><b>Dual schema management</b> — both SQLAlchemy <code>create_all()</code> at startup and Alembic migrations manage the schema; prefer Alembic revisions for new tables to avoid drift.</li>
+      <li><b>Dr. Myra is CPU-only</b> — the GPU 4-bit-quantized path caused hallucinated output and was reverted; GPU is currently only used by Qwen OCR and tabular model training.</li>
+      <li><b>No real task queue</b> — training/OCR jobs run via FastAPI <code>BackgroundTasks</code> + a startup daemon thread, not Celery/Redis, despite README language suggesting otherwise.</li>
+      <li><b>Rate limiting is in-memory</b> — per-process sliding window, not shared across replicas; a role-based limiter class exists but isn't wired in.</li>
+      <li><b>VPN-gated by default</b> — dev ports bind to a Tailscale IP, not <code>0.0.0.0</code>; Postgres SSL is disabled for "Sprint 1 development."</li>
+      <li><b>Insecure config defaults</b> — placeholder secrets (<code>change-this-secret-key</code>, <code>minioadmin</code>/<code>minioadmin</code>) must be overridden in production <code>.env</code>.</li>
+      <li><b>Legacy/stray files</b> — duplicate frontend trees (<code>models/frontend/</code>, <code>nginx/frontend/</code>) and unused page variants (<code>_OLD</code>/<code>_NEW</code>/<code>_UPDATED</code>) are not part of the live app; excluded from these diagrams.</li>
+    </ul>
+  </section>
+</main>
+
+<footer>
+  Companion to <code>docs/PLATFORM_ARCHITECTURE.md</code> — update the Mermaid source there first, then mirror changes here.
+</footer>
+
+<script>
+  function currentMermaidTheme(){
+    var root = document.documentElement;
+    var attr = root.getAttribute('data-theme');
+    if(attr === 'dark') return 'dark';
+    if(attr === 'light') return 'default';
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default';
+  }
+  mermaid.initialize({ startOnLoad: true, theme: currentMermaidTheme(), securityLevel: 'loose' });
+
+  var tabs = document.querySelectorAll('#tabs button');
+  var panels = document.querySelectorAll('section.panel');
+  tabs.forEach(function(btn){
+    btn.addEventListener('click', function(){
+      tabs.forEach(function(b){ b.classList.remove('active'); });
+      panels.forEach(function(p){ p.classList.remove('active'); });
+      btn.classList.add('active');
+      document.getElementById(btn.dataset.target).classList.add('active');
+    });
+  });
+</script>
+
+</body>
+</html>

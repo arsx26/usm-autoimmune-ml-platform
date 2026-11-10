@@ -24,9 +24,21 @@ const BAR_COLORS = [
   { bar: '#E91E8C', bg: 'rgba(233,30,140,0.06)',   light: true  },
 ];
 
-export function FeatureImportancePanel({ features, compact = false, className = '' }) {
-  // Use API data if available, otherwise fall back to mock
-  const rawData = features && features.length > 0
+function timeAgo(isoString) {
+  if (!isoString) return null;
+  const diffMs = Date.now() - new Date(isoString).getTime();
+  const mins = Math.round(diffMs / 60000);
+  if (mins < 1) return 'Just now';
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.round(hours / 24)}d ago`;
+}
+
+export function FeatureImportancePanel({ features, meta = null, compact = false, className = '', onViewAll }) {
+  // Use API data if available, otherwise fall back to mock (e.g. no trained model yet)
+  const isLive = features && features.length > 0;
+  const rawData = isLive
     ? features.map(f => ({ name: f.name, value: Math.round(Math.abs(parseFloat(f.score)) * 100) }))
     : MOCK_FEATURES;
 
@@ -57,7 +69,11 @@ export function FeatureImportancePanel({ features, compact = false, className = 
           <h3 className="text-lg font-bold text-gray-900 tracking-wide">Feature Importance</h3>
           <p className="text-[10px] text-slate-400 font-medium mt-0.5 uppercase tracking-wide">Top predictive biomarkers</p>
         </div>
-        <button className="px-3 py-1 text-xs text-purple-600 hover:text-purple-700 font-semibold transition-colors">
+        <button
+          onClick={onViewAll}
+          disabled={!onViewAll}
+          className="px-3 py-1 text-xs text-purple-600 hover:text-purple-700 font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
           View All
         </button>
       </div>
@@ -102,20 +118,24 @@ export function FeatureImportancePanel({ features, compact = false, className = 
       <div className={`relative text-xs text-gray-600 dark:text-gray-300 space-y-1 border-t border-gray-200 dark:border-purple-500/20 ${compact ? 'pt-3 p-2.5' : 'pt-4 p-3'} bg-gray-50 dark:bg-[#2D2640]/35 rounded-lg`}>
         <div className="flex justify-between">
           <span>Model Trained:</span>
-          <span className="font-semibold text-gray-800 dark:text-gray-200">1 hour ago</span>
-        </div>
-        <div className="flex justify-between">
-          <span>Dataset:</span>
-          <span className="font-semibold text-gray-800 dark:text-gray-200">Imbalanced Data v2.6</span>
+          <span className="font-semibold text-gray-800 dark:text-gray-200">
+            {isLive ? (timeAgo(meta?.trainedAt) || 'Unknown') : '—'}
+          </span>
         </div>
         <div className="flex justify-between">
           <span>Model:</span>
-          <span className="font-semibold text-gray-800 dark:text-gray-200">Hybrid Ensemble V2.8</span>
+          <span className="font-semibold text-gray-800 dark:text-gray-200">
+            {isLive ? (meta?.modelName || 'Unknown') : 'No trained model yet'}
+          </span>
         </div>
       </div>
-      
+
       {/* View All Button */}
-      <button className={`w-full ${compact ? 'mt-3 py-2' : 'mt-6 py-2.5'} px-4 bg-gray-900 hover:bg-black text-white text-sm font-semibold rounded-lg shadow-sm hover:shadow transition-all`}>
+      <button
+        onClick={onViewAll}
+        disabled={!onViewAll}
+        className={`w-full ${compact ? 'mt-3 py-2' : 'mt-6 py-2.5'} px-4 bg-gray-900 hover:bg-black text-white text-sm font-semibold rounded-lg shadow-sm hover:shadow transition-all disabled:opacity-50 disabled:cursor-not-allowed`}
+      >
         View All Experiments
       </button>
     </motion.div>
