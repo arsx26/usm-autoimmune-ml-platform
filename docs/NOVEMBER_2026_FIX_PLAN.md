@@ -119,7 +119,7 @@ rest of the platform already does. Flagged for their input.
 
 ---
 
-## 4. Data Preparation Flow & Error Handling 🟡 Partial — not started this pass
+## 4. Data Preparation Flow & Error Handling 🟡 Partial — dead-ends fixed, policy question still open
 
 **Reported:** No "Next" button/status indicator during Data Preparation
 stages; errors don't halt the process until the very end (training fails).
@@ -130,16 +130,30 @@ stages; errors don't halt the process until the very end (training fails).
   "Quick Start" button, `preprocessingStep` never reaches `'complete'`, so
   the "Next" button never renders — silent dead end
   (`frontend/src/pages/DataPreparationPage.jsx`).
-- The Validation tab has no explicit "Next" button at all; progression
-  relies solely on an auto-advance effect.
+- The Validation tab had no explicit "Next" button at all; the only
+  progression path was an Enter-keypress handler, with no visible
+  on-screen affordance if the user didn't know to press Enter.
 - Backend validation (`app/services/ml_data_validator.py`) treats most data
   problems as warnings only (`can_proceed: True`), so a bad dataset can reach
   model `.fit()` time before failing — matches the reported behavior.
 
-**Decision needed before fixing:** should "Next" appear per-step, or only
-after the full pipeline (today's Quick Start behavior)? And should a hard
-stop apply to any validation issue, or only above some severity? Deferred to
-their comments rather than guessing twice.
+**Fixed (the dead-ends only):**
+- `isPreprocessingComplete` now also passes when all 4 individual step
+  reports exist (not just when Quick Start was used), so the "Next: Feature
+  Engineering" button appears either way.
+- Added a visible "Next: Summary" button on the Validation tab, shown
+  whenever validation has already passed — same condition the old Enter-key
+  shortcut used, just now with a button instead of a hidden keyboard-only
+  path.
+
+**Still needs their input before touching further (deliberately untouched):**
+should "Next" appear per-step, or only after the full pipeline (today's
+Quick Start behavior)? And should a hard stop apply to any validation issue,
+or only above some severity? No severity/`can_proceed` logic was changed —
+deferred to their comments rather than guessing twice.
+
+**Files changed:**
+- `frontend/src/pages/DataPreparationPage.jsx`
 
 ---
 

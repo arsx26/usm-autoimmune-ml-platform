@@ -716,7 +716,10 @@ export default function DataPreparationPage() {
   const isUploadComplete = selectedBatch !== null;
   const isLabelingComplete = labelingStats && labelingStats.labeling_progress >= 80;
   const isTargetComplete = targetColumn !== null; // Removed targetDistribution requirement
-  const isPreprocessingComplete = preprocessingStep === 'complete'; // All 4 steps done
+  // 'complete' is set by Quick Start; running the 4 steps manually instead
+  // never sets it, so also treat having all 4 individual reports as done.
+  const allPreprocessingStepsManuallyDone = !!(filtrationReport && imputationReport && winsorizeReport && standardizationReport);
+  const isPreprocessingComplete = preprocessingStep === 'complete' || allPreprocessingStepsManuallyDone;
   const isFeaturesComplete = featureEngineeringResults !== null;
   const isValidationComplete = validationResults && validationResults.errors === 0;
   
@@ -2376,7 +2379,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Proceed to Feature Engineering */}
-                {preprocessingStep === 'complete' && (
+                {isPreprocessingComplete && (
                   <div className="flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
                     <div className="flex items-center gap-2">
                       <CheckCircle className="w-5 h-5 text-green-600" />
@@ -3391,6 +3394,24 @@ export default function DataPreparationPage() {
                             </li>
                           ))}
                         </ul>
+                      </div>
+                    )}
+
+                    {/* Proceed to Summary - also reachable via Enter key when isValidationComplete */}
+                    {isValidationComplete && (
+                      <div className="flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle className="w-5 h-5 text-green-600" />
+                          <span className="text-sm font-semibold text-green-900">
+                            Validation passed. Data ready for summary.
+                          </span>
+                        </div>
+                        <button
+                          onClick={() => setActiveTab('summary')}
+                          className="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
+                        >
+                          Next: Summary →
+                        </button>
                       </div>
                     )}
                   </>
