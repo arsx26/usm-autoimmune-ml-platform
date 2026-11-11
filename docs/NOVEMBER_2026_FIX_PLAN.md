@@ -122,10 +122,23 @@ results exposed real bugs, not just missing features:
   same family of bug as the ensemble's `None_ensemble` issue, just not yet
   addressed here since base models already train and save successfully
   despite the cosmetic name).
-- `POST /ml/train/full-pipeline` is an unimplemented stub - it returns "Full
-  pipeline training not yet implemented" with a fake job_id. Today, getting
-  a model trained means manually sequencing prepare-dataset → 5× base-model
-  → ensemble (7 separate calls), not one click.
+- **`POST /ml/train/full-pipeline` was an unimplemented stub** ✅ **Fixed**
+  (`app/api/endpoints/training.py`, `app/schemas/training.py`). It returned
+  "Full pipeline training not yet implemented" with a fake job_id - getting
+  a model trained meant manually sequencing prepare-dataset → N×base-model
+  → ensemble (7+ separate calls). The request schema also had no `batch_id`
+  field at all, so there was no way to tell it which dataset to use even if
+  it had been implemented. Fixed: added `batch_id`/`min_events_per_patient`
+  to the request schema, and implemented `run_full_pipeline()` as a single
+  background task that calls the same dataset-generation, base-model, and
+  ensemble logic the individual endpoints already use (no duplicated ML
+  code) - one model failing doesn't sink the whole run, it's just excluded
+  from the ensemble; the ensemble step is skipped with a clear message if
+  fewer than 2 models succeed. **Verified live:** one `POST
+  /train/full-pipeline` call with 5 models took 15 seconds end-to-end
+  (dataset generation → 5 base models → ensemble, all completed) and
+  returned `dataset_job_id`, `base_model_job_ids`, `ensemble_job_id` in the
+  job's result - a doctor or demo operator now gets one button, not 7 calls.
 
 **What's still genuinely needs their input:** sample size target, static
 artifact vs. live retrain, shared vs. per-doctor demo account - unchanged

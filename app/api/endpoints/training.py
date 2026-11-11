@@ -1364,27 +1364,172 @@ async def train_ensemble(
     )
 
 
+async def run_full_pipeline(job_id: str, params: dict, db: Session):
+    """
+    Background task to orchestrate the full pipeline: dataset generation ->
+    base models -> stacking ensemble, in one call instead of the caller
+    manually sequencing /train/prepare-dataset -> N x /train/base-model ->
+    /train/ensemble themselves.
+    """
+    _bg_db = SessionLocal()
+    db = _bg_db
+    try:
+        update_job_status(job_id, TrainingStatus.RUNNING, started_at=datetime.utcnow())
+        update_job_status_db(db, job_id, 'running')
+
+        user_id = params['user_id']
+        batch_id = params['batch_id']
+        target_column = params.get('target_column', 'clinical_diagnosis_category')
+        test_size = params.get('test_size', 0.35)
+        random_state = params.get('random_state', 42)
+        n_trials = params.get('n_optuna_trials', 100)
+        min_events_per_patient = params.get('min_events_per_patient', 2)
+
+        models_to_train = params.get('models_to_train') or list(ModelName)
+        # request.dict() keeps ModelName enum members, not their .value - normalize once.
+        models_to_train = [m.value if hasattr(m, 'value') else str(m) for m in models_to_train]
+
+        logger.info(f"Full pipeline {job_id}: starting dataset generation for batch {batch_id}")
+
+        # ---- Step 1: dataset generation ----
+        dataset_params = {
+            'batch_id': batch_id,
+            'target_column': target_column,
+            'min_events_per_patient': min_events_per_patient,
+            'test_size': test_size,
+            'random_state': random_state,
+            'create_separate_feature_sets': True,
+            'scaling_strategy': 'standard',
+            'use_lasso_feature_selection': True,
+            'lasso_alpha': 0.01,
+            'skip_preprocessing': False,
+        }
+        dataset_job_id = create_job_db(
+            db=db, job_type='dataset_generation', user_id=user_id,
+            params=dataset_params, dataset_id=batch_id
+        )
+        await run_dataset_generation(job_id=dataset_job_id, params=dataset_params, db=db)
+
+        dataset_job = training_jobs.get(dataset_job_id, {})
+        if dataset_job.get('status') not in (TrainingStatus.COMPLETED, 'completed'):
+            raise ValueError(
+                f"Dataset generation failed: {dataset_job.get('error_message', 'unknown error')}"
+            )
+
+        # ---- Step 2: base models (best-effort - one model failing shouldn't sink the pipeline) ----
+        base_model_job_ids: Dict[str, str] = {}
+        for model_name in models_to_train:
+            bm_params = {
+                'model_name': model_name,
+                'dataset_id': dataset_job_id,
+                'n_trials': n_trials,
+                'cv_folds': 5,
+                'use_selected_features': True,
+            }
+            bm_job_id = create_job_db(
+                db=db, job_type='base_model', user_id=user_id,
+                params=bm_params, model_name=model_name, dataset_id=dataset_job_id
+            )
+            try:
+                await run_base_model_training(job_id=bm_job_id, params=bm_params, db=db)
+                bm_job = training_jobs.get(bm_job_id, {})
+                if bm_job.get('status') in (TrainingStatus.COMPLETED, 'completed'):
+                    base_model_job_ids[model_name] = bm_job_id
+                else:
+                    logger.warning(
+                        f"Full pipeline {job_id}: base model '{model_name}' did not complete "
+                        f"({bm_job.get('error_message', 'unknown')}), skipping it"
+                    )
+            except Exception as _bm_e:
+                logger.warning(f"Full pipeline {job_id}: base model '{model_name}' raised {_bm_e}, skipping it")
+
+        # ---- Step 3: stacking ensemble (needs at least 2 successful base models) ----
+        ensemble_job_id = None
+        if len(base_model_job_ids) >= 2:
+            ensemble_params = {
+                'dataset_id': dataset_job_id,
+                'base_model_jobs': list(base_model_job_ids.values()),
+                'meta_learner_type': 'logistic_regression',
+                'target_column': target_column,
+                'batch_id': batch_id,
+            }
+            ensemble_job_id = create_job_db(
+                db=db, job_type='ensemble', user_id=user_id,
+                params=ensemble_params, dataset_id=dataset_job_id
+            )
+            await run_ensemble_training(job_id=ensemble_job_id, params=ensemble_params, db=db)
+        else:
+            logger.warning(
+                f"Full pipeline {job_id}: only {len(base_model_job_ids)} base model(s) completed, "
+                "need at least 2 - skipping ensemble step"
+            )
+
+        result = {
+            'dataset_job_id': dataset_job_id,
+            'base_model_job_ids': base_model_job_ids,
+            'ensemble_job_id': ensemble_job_id,
+            'models_requested': models_to_train,
+            'models_succeeded': list(base_model_job_ids.keys()),
+        }
+        update_job_status(job_id, TrainingStatus.COMPLETED, completed_at=datetime.utcnow(), result=result)
+        update_job_status_db(db, job_id, 'completed', result=result)
+
+        logger.info(
+            f"Full pipeline {job_id} completed: {len(base_model_job_ids)}/{len(models_to_train)} "
+            f"base models, ensemble={'yes' if ensemble_job_id else 'no'}"
+        )
+
+    except Exception as e:
+        logger.error(f"Full pipeline job {job_id} failed: {e}", exc_info=True)
+        update_job_status(job_id, TrainingStatus.FAILED, completed_at=datetime.utcnow(), error_message=str(e))
+        try:
+            update_job_status_db(db, job_id, 'failed', error=str(e)[:1000])
+        except Exception as _db_e:
+            logger.error(f"Could not persist failed status to DB for job {job_id}: {_db_e}")
+    finally:
+        try:
+            _bg_db.close()
+        except Exception:
+            pass
+
+
 @router.post("/train/full-pipeline", response_model=FullPipelineTrainingResponse)
 async def train_full_pipeline(
     request: FullPipelineTrainingRequest,
-    current_user: User = Depends(get_current_active_user),
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
-    Run complete end-to-end training pipeline:
+    Run complete end-to-end training pipeline in one call:
     1. Generate dataset
-    2. Feature selection
-    3. Train all base models
-    4. Train stacking ensemble
-    5. Evaluate
+    2. Train base models
+    3. Train stacking ensemble
+    Equivalent to manually sequencing /train/prepare-dataset -> N x
+    /train/base-model -> /train/ensemble, done here as one background job.
     """
-    # TODO: Implement full pipeline orchestration
-    job_id = str(uuid.uuid4())
-    
+    job_id = create_job_db(
+        db=db,
+        job_type='full_pipeline',
+        user_id=current_user.id,
+        params=request.dict(),
+        dataset_id=request.batch_id
+    )
+
+    background_tasks.add_task(
+        run_full_pipeline,
+        job_id=job_id,
+        params={**request.dict(), 'user_id': current_user.id},
+        db=db
+    )
+
+    logger.info(f"Full pipeline job {job_id} queued by user {current_user.email} for batch {request.batch_id}")
+
     return FullPipelineTrainingResponse(
         job_id=job_id,
         status=TrainingStatus.QUEUED,
-        message="Full pipeline training not yet implemented. Use individual endpoints for now."
+        message="Full pipeline training queued. Check status with GET /train/status/{job_id} - "
+                "result will include dataset_job_id, base_model_job_ids, and ensemble_job_id once complete."
     )
 
 

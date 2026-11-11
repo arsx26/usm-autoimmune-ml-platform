@@ -127,13 +127,15 @@ class EnsembleTrainingResponse(BaseModel):
 
 class FullPipelineTrainingRequest(BaseModel):
     """Request to run complete training pipeline"""
+    batch_id: str = Field(..., description="Batch ID of the dataset to use for training")
     target_column: str = Field(default="clinical_diagnosis_category")
     test_size: float = Field(default=0.35, ge=0.1, le=0.5)
     random_state: int = Field(default=42)
     n_optuna_trials: int = Field(default=100, ge=10, le=500)
+    min_events_per_patient: int = Field(default=2, ge=1, description="Minimum clinical events per patient (use 1 for single-visit/cross-sectional datasets)")
     models_to_train: Optional[List[ModelName]] = Field(
         default=None,
-        description="List of models to train (default: all 10)"
+        description="List of models to train (default: all models)"
     )
 
 
