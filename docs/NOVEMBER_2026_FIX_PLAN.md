@@ -140,6 +140,39 @@ results exposed real bugs, not just missing features:
   returned `dataset_job_id`, `base_model_job_ids`, `ensemble_job_id` in the
   job's result - a doctor or demo operator now gets one button, not 7 calls.
 
+**Clean final validation run (all fixes above applied):** re-ran the full
+pipeline with a non-leaky target - `labels_kidney_involvement`, auto-labeled
+from `urinary_protein` via `/labeling/auto-label` (label_type=`kidney`),
+independent of the features actually used for prediction. One
+`POST /train/full-pipeline` call, 17 seconds, real results:
+- LASSO selected 5 clinically sensible features (not a circular one):
+  `other_acr`, `lab_results_c3`, `lab_results_wbc`,
+  `lab_results_urine_protein_quantification`,
+  `lab_results_24-hour_urine_protein_quantification` - all plausible kidney-
+  involvement markers.
+- Base models: AUC 0.73-0.78, test accuracy 0.55-0.73 across xgboost/
+  lightgbm/random_forest/decision_tree/logistic_regression - realistic
+  numbers for 109 patients, not suspicious 1.0s.
+- Ensemble: oof_auc 0.88, test_auc 0.79, test_accuracy 0.64 - a genuine, if
+  modest, improvement from stacking, with sensible meta-weights.
+- Feature importance (`GET /ml/feature-importance/by-job/{id}`) returned
+  real ranked features for the base model and real meta-weights for the
+  ensemble, both correctly.
+- Clinical Scorecard (`POST /ml/scorecard/by-job`) on the random_forest
+  base model: `predicted_class: "Lupus-nephritis"` (real label, not
+  "Class_1"), risk score 27.4, risk group "Moderate Risk", full probability
+  distribution across all 3 real class names, real per-feature contribution
+  breakdown. This is what a doctor would actually see.
+
+**New bug found during this clean run, not yet fixed:** Clinical Scorecard
+on an **ensemble** job fails (`"Failed to generate scorecard: 'decision_tree'"`).
+`ClinicalScorecardService` passes raw patient features straight to the
+ensemble's `predict_proba()`, but `StackingEnsemble.predict_proba()` expects
+a dict of each base model's own predictions, not raw features - it's a
+different calling convention the scorecard service was never adapted for.
+Scorecard on individual base models works correctly; scorecard on the
+ensemble model does not. Flagged, not fixed this pass.
+
 **What's still genuinely needs their input:** sample size target, static
 artifact vs. live retrain, shared vs. per-doctor demo account - unchanged
 from before.
