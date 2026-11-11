@@ -55,12 +55,25 @@ Scorecard. Every endpoint responded with zero code changes - but the
 results exposed real bugs, not just missing features:
 
 - **Feature engineering explodes continuous labs into one-hot dummies.**
+  ✅ **Fixed** (`app/ml/feature_engineering_pipeline.py`, commit `14d01ce`).
   Mixed-type lab columns (e.g. `"<2"`, `"+"`, numeric values in the same
-  column) get treated as categorical instead of coerced to numeric. 61 real
-  columns became 2,052 engineered features; LASSO then collapsed that to
-  exactly 1 surviving feature - the same column used to derive the label,
-  making the "1.0 accuracy" every base model reported circular, not real.
-  Same bug family as item #1, one stage downstream.
+  column) were treated as categorical instead of coerced to numeric; 61
+  real columns became 2,052 engineered features. Fix: columns that are
+  ≥60% numeric-coercible (after handling lab-report censoring prefixes
+  like `<`/`>`) are now coerced to real numeric dtype instead of one-hot
+  encoded. Verified live on the box: re-running the same real batch now
+  produces 283-287 total features, not 2,052 - confirmed via
+  `numeric_coerce_columns` in the prepare-dataset response (31 real lab
+  columns now numeric) and `categorical_columns` now limited to genuinely
+  categorical fields (+/- results, free-text diagnosis).
+  **Still open, confirmed present even with the fix live:** LASSO still
+  collapses to exactly 1 surviving feature (`other_sledai`) - but this is
+  a *labeling-choice leakage* issue, not this bug: the demo target column
+  was itself derived from `other_sledai` during this validation run, so
+  LASSO correctly identifies it as perfectly correlated. A real demo needs
+  a target that isn't derived from a feature still in the training set
+  (e.g. `clinical_diagnosis_category` instead of an SLEDAI-threshold
+  label) - flagged for the next pass, not yet done.
 - **Stacking ensemble is broken independently of the above:** test accuracy
   0.316 on a 3-class problem (worse than chance) despite "perfect" base
   models, all-negative meta-weights, a serialization bug (meta-weight keys
