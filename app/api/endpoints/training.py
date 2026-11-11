@@ -704,7 +704,11 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
                         'feature_names': feature_names,  # ✅ FIXED: Add feature names for prediction
                         'training_time': float(training_time),
                         'created_at': datetime.utcnow().isoformat(),
-                        'n_folds': cv_folds
+                        'n_folds': cv_folds,
+                        # Without this, ClinicalScorecardService has no way to turn a predicted
+                        # class index back into "Mild"/"Moderate"/"Severe" and falls back to "Class_N".
+                        'class_mapping': dataset_metadata.get('class_mapping', {}),
+                        'label_encoder_classes': dataset_metadata.get('label_encoder_classes')
                     }
                 )
                 minio_paths.append(minio_path)
@@ -1136,6 +1140,8 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
                             'n_folds': len(bm_artifact_paths)
                         }
 
+            dataset_metadata = dataset_result.get('metadata', {})
+
             minio_path = minio_service.save_model(
                 model=ensemble,
                 model_name=f"{batch_id}_ensemble",
@@ -1155,7 +1161,11 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
                     'meta_weights': meta_weights,
                     'calibration_method': ensemble.calibration_method,
                     'feature_names': feature_names if feature_names else [],
-                    'created_at': datetime.utcnow().isoformat()
+                    'created_at': datetime.utcnow().isoformat(),
+                    # Same mapping the base models now carry - without it, scorecard predictions
+                    # on an ensemble model fall back to "Class_N" instead of the real label.
+                    'class_mapping': dataset_metadata.get('class_mapping', {}),
+                    'label_encoder_classes': dataset_metadata.get('label_encoder_classes')
                 }
             )
             

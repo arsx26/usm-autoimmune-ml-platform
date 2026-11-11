@@ -238,12 +238,17 @@ engineering pipeline.
 the model trained in item #2's test run. It works - real risk score (65.5),
 risk group ("High Risk"), risk level, clinical recommendation text, and
 feature-level contribution breakdown all came back correctly. One bug
-found: `predicted_class` returns `"Class_1"` instead of the real label
-("Moderate") - the human-readable class names exist elsewhere in the
-pipeline (dataset-prep job metadata has `label_encoder_classes:
-['Mild','Moderate','Severe']`) but never reach `ClinicalScorecardService`.
-A clinician would see "Class_1" in a live demo today, not a severity label.
-Quick, contained, high-visibility fix.
+found and **now fixed**: `predicted_class` was returning `"Class_1"`
+instead of the real label ("Moderate"). Root cause: `dataset_generator.py`
+computes the real `class_mapping` (e.g. `{"Mild": 0, "Moderate": 1,
+"Severe": 2}`) during `prepare-dataset`, but `training.py` never copied it
+into the per-model metadata saved to MinIO for either base models or the
+stacking ensemble - so `ClinicalScorecardService` always read an empty
+mapping and fell back to `f"Class_{idx}"`. Fixed by adding `class_mapping`
+and `label_encoder_classes` to both `save_model(...)` calls in
+`app/api/endpoints/training.py`. Verified live: a fresh scorecard call now
+returns `"predicted_class": "Moderate"` and a `probability_distribution`
+keyed by `"Mild"/"Moderate"/"Severe"` instead of `"Class_0"/"Class_1"/"Class_2"`.
 
 **Not attempted further this pass** — exposing binning as a standalone
 sandbox feature independent of full training is effectively the same ask
