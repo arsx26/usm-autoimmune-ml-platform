@@ -27,12 +27,57 @@ class FeatureEngineeringPipeline:
     - Ensures feature consistency between training and inference
     """
     
+    # Tokens that mean "missing" rather than a real categorical value - excluded
+    # from the numeric-coercibility check so they don't make a genuinely numeric
+    # lab column look too "textual" to coerce.
+    _MISSING_TOKENS = {'', 'nan', 'na', 'n/a', 'none', 'null', '无', '無'}
+    # Lab-report censoring prefixes (ASCII and fullwidth CJK variants seen in
+    # real uploaded data), e.g. "<2" / ">500" / "＜2" / "＞500" - coerced to
+    # their boundary value rather than treated as categorical text.
+    _CENSOR_PREFIXES = ['<=', '>=', '<', '>', '＜', '＞', '≤', '≥']
+
     def __init__(self, target_column: Optional[str] = None):
         self.feature_specs = []  # List of feature transformation specifications
         self.categorical_columns = []  # Columns that were one-hot encoded
         self.categorical_mapping = {}  # Mapping of categorical columns to dummy columns
+        # Columns that are mostly numeric (lab values with a minority of
+        # censored/missing string values like "<2", "无") - coerced to numeric
+        # instead of one-hot encoded. See _numeric_coercible_fraction().
+        self.numeric_coerce_columns = []
         self.target_column = target_column  # Target column to preserve
         self.fitted = False
+
+    @classmethod
+    def _coerce_value(cls, value):
+        """Parse a single cell to float, handling lab-report censoring prefixes."""
+        if value is None:
+            return np.nan
+        s = str(value).strip()
+        if s.lower() in cls._MISSING_TOKENS:
+            return np.nan
+        for prefix in cls._CENSOR_PREFIXES:
+            if s.startswith(prefix):
+                s = s[len(prefix):].strip()
+                break
+        try:
+            return float(s)
+        except (TypeError, ValueError):
+            return np.nan
+
+    @classmethod
+    def _numeric_coercible_fraction(cls, series: pd.Series) -> float:
+        """
+        Fraction of non-missing values in `series` that parse as numbers
+        (after handling censoring prefixes). Missing-token values are
+        excluded from both numerator and denominator so a lab column that's
+        mostly real numbers with a few "无"/blank entries isn't penalized.
+        """
+        non_missing = series.dropna().map(lambda v: str(v).strip())
+        non_missing = non_missing[~non_missing.str.lower().isin(cls._MISSING_TOKENS)]
+        if len(non_missing) == 0:
+            return 0.0
+        coerced = non_missing.map(cls._coerce_value)
+        return coerced.notna().mean()
         
     def add_ratio_feature(
         self, 
@@ -176,21 +221,38 @@ class FeatureEngineeringPipeline:
             self (fitted pipeline)
         """
         logger.info("Fitting FeatureEngineeringPipeline...")
-        
-        # Record categorical columns that will be one-hot encoded
-        self.categorical_columns = df.select_dtypes(include=['object', 'category']).columns.tolist()
-        
-        # Remove ID columns and target column from categorical encoding
-        id_cols = [col for col in self.categorical_columns if 'id' in col.lower() or 'record' in col.lower()]
-        self.categorical_columns = [col for col in self.categorical_columns if col not in id_cols]
-        
+
+        # Candidate columns for either numeric coercion or one-hot encoding
+        object_columns = df.select_dtypes(include=['object', 'category']).columns.tolist()
+
+        # Remove ID columns and target column from both paths
+        id_cols = [col for col in object_columns if 'id' in col.lower() or 'record' in col.lower()]
+        object_columns = [col for col in object_columns if col not in id_cols]
+
         # CRITICAL: Exclude target column from encoding (preserve original for ML)
-        if self.target_column and self.target_column in self.categorical_columns:
-            self.categorical_columns.remove(self.target_column)
+        if self.target_column and self.target_column in object_columns:
+            object_columns.remove(self.target_column)
             logger.info(f"Preserving target column '{self.target_column}' from encoding")
-        
-        logger.info(f"Identified {len(self.categorical_columns)} categorical columns for encoding")
-        
+
+        # Split object columns into "mostly numeric" (lab values with a few
+        # censored/missing entries like "<2", "无") vs. genuinely categorical
+        # (e.g. "+"/"-" results, free text). A column that's mostly parseable
+        # as numbers must NOT be one-hot encoded - that explodes a single lab
+        # column into one dummy per unique value (e.g. 61 real columns into
+        # 2000+ engineered features on real uploaded data).
+        self.numeric_coerce_columns = []
+        self.categorical_columns = []
+        for col in object_columns:
+            if self._numeric_coercible_fraction(df[col]) >= 0.6:
+                self.numeric_coerce_columns.append(col)
+            else:
+                self.categorical_columns.append(col)
+
+        logger.info(
+            f"Identified {len(self.numeric_coerce_columns)} mostly-numeric columns for coercion "
+            f"and {len(self.categorical_columns)} categorical columns for one-hot encoding"
+        )
+
         self.fitted = True
         return self
     
@@ -238,7 +300,16 @@ class FeatureEngineeringPipeline:
                     # During training, raise error
                     raise
         
-        # Step 2: One-hot encode categorical columns
+        # Step 2: Coerce mostly-numeric columns (lab values with censored/missing
+        # entries) to real numeric dtype instead of one-hot encoding them.
+        if self.numeric_coerce_columns:
+            cols_to_coerce = [col for col in self.numeric_coerce_columns if col in df.columns]
+            for col in cols_to_coerce:
+                df[col] = df[col].map(self._coerce_value)
+            if cols_to_coerce:
+                logger.info(f"Coerced {len(cols_to_coerce)} mostly-numeric columns to numeric dtype")
+
+        # Step 3: One-hot encode remaining genuinely categorical columns
         if self.categorical_columns:
             # Only encode columns that exist in the current dataframe
             cols_to_encode = [col for col in self.categorical_columns if col in df.columns]
@@ -374,6 +445,7 @@ class FeatureEngineeringPipeline:
             'feature_specs': self.feature_specs,
             'categorical_columns': self.categorical_columns,
             'categorical_mapping': self.categorical_mapping,
+            'numeric_coerce_columns': self.numeric_coerce_columns,
             'fitted': self.fitted
         }
     
@@ -392,6 +464,7 @@ class FeatureEngineeringPipeline:
         pipeline.feature_specs = config.get('feature_specs', [])
         pipeline.categorical_columns = config.get('categorical_columns', [])
         pipeline.categorical_mapping = config.get('categorical_mapping', {})
+        pipeline.numeric_coerce_columns = config.get('numeric_coerce_columns', [])
         pipeline.fitted = config.get('fitted', False)
         
         logger.info(f"Loaded pipeline with {len(pipeline.feature_specs)} feature engineering steps")
