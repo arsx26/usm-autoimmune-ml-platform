@@ -45,7 +45,43 @@ call sites: `clean_selected_rows()`, `handle_missing_values()`, and
 
 ---
 
-## 2. Access to a Trainable Model 🟡 Partial
+## 2. Access to a Trainable Model 🟡 Partial — real end-to-end run completed, found real bugs
+
+**2026-11-11 update:** ran the actual recovered dataset (109 real patients,
+`data/AAM-SLE-E_real_data_DB_BACKUP_2026-11-11.xlsx`) through the live
+platform end-to-end as `testuser`: upload → labeling → prepare-dataset →
+5 base models → stacking ensemble → feature importance → Clinical
+Scorecard. Every endpoint responded with zero code changes - but the
+results exposed real bugs, not just missing features:
+
+- **Feature engineering explodes continuous labs into one-hot dummies.**
+  Mixed-type lab columns (e.g. `"<2"`, `"+"`, numeric values in the same
+  column) get treated as categorical instead of coerced to numeric. 61 real
+  columns became 2,052 engineered features; LASSO then collapsed that to
+  exactly 1 surviving feature - the same column used to derive the label,
+  making the "1.0 accuracy" every base model reported circular, not real.
+  Same bug family as item #1, one stage downstream.
+- **Stacking ensemble is broken independently of the above:** test accuracy
+  0.316 on a 3-class problem (worse than chance) despite "perfect" base
+  models, all-negative meta-weights, a serialization bug (meta-weight keys
+  are `"ModelName.XGBOOST"` instead of `"xgboost"`), and a literal `"None"`
+  baked into the saved model's MinIO path.
+- `oof_auc` reports 0.0 for every model regardless of type (looks
+  unimplemented). `test_auc` reports 0.0 specifically for decision_tree and
+  logistic_regression while accuracy/F1 look real for those same models -
+  a narrower multiclass-AUC bug.
+- Cosmetic: saved model paths are prefixed `unknown_<modelname>` instead of
+  the real model name, for every model.
+- `POST /ml/train/full-pipeline` is an unimplemented stub - it returns "Full
+  pipeline training not yet implemented" with a fake job_id. Today, getting
+  a model trained means manually sequencing prepare-dataset → 5× base-model
+  → ensemble (7 separate calls), not one click.
+
+**What's still genuinely needs their input:** sample size target, static
+artifact vs. live retrain, shared vs. per-doctor demo account - unchanged
+from before.
+
+**Original finding:**
 
 **Reported:** Doctors want access to an already-trainable model to evaluate
 binning effectiveness with limited data, and to test core functionality.
@@ -175,7 +211,7 @@ scoping new tables/migrations.
 
 ---
 
-## 6. Binning Section 🟡 Partial — same gate as #2
+## 6. Binning Section 🟡 Partial — same gate as #2, plus one labeling bug found
 
 **Reported:** Binning section seems not fully integrated.
 
@@ -185,10 +221,21 @@ one feature: Clinical Scorecard, which itself requires an existing trained
 model (same gate as item #2). It's never used by the main training/feature
 engineering pipeline.
 
-**Not attempted this pass** — exposing binning as a standalone sandbox
-feature independent of full training is effectively the same ask as #2
-("access to a trainable model"), so it's deferred to the same conversation
-rather than solved twice.
+**2026-11-11 update:** ran it for real via `POST /ml/scorecard/by-job` on
+the model trained in item #2's test run. It works - real risk score (65.5),
+risk group ("High Risk"), risk level, clinical recommendation text, and
+feature-level contribution breakdown all came back correctly. One bug
+found: `predicted_class` returns `"Class_1"` instead of the real label
+("Moderate") - the human-readable class names exist elsewhere in the
+pipeline (dataset-prep job metadata has `label_encoder_classes:
+['Mild','Moderate','Severe']`) but never reach `ClinicalScorecardService`.
+A clinician would see "Class_1" in a live demo today, not a severity label.
+Quick, contained, high-visibility fix.
+
+**Not attempted further this pass** — exposing binning as a standalone
+sandbox feature independent of full training is effectively the same ask
+as #2 ("access to a trainable model"), so it's deferred to the same
+conversation rather than solved twice.
 
 ---
 
