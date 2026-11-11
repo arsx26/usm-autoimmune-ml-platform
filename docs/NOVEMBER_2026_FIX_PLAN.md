@@ -74,17 +74,54 @@ results exposed real bugs, not just missing features:
   a target that isn't derived from a feature still in the training set
   (e.g. `clinical_diagnosis_category` instead of an SLEDAI-threshold
   label) - flagged for the next pass, not yet done.
-- **Stacking ensemble is broken independently of the above:** test accuracy
-  0.316 on a 3-class problem (worse than chance) despite "perfect" base
-  models, all-negative meta-weights, a serialization bug (meta-weight keys
-  are `"ModelName.XGBOOST"` instead of `"xgboost"`), and a literal `"None"`
-  baked into the saved model's MinIO path.
-- `oof_auc` reports 0.0 for every model regardless of type (looks
-  unimplemented). `test_auc` reports 0.0 specifically for decision_tree and
-  logistic_regression while accuracy/F1 look real for those same models -
-  a narrower multiclass-AUC bug.
-- Cosmetic: saved model paths are prefixed `unknown_<modelname>` instead of
-  the real model name, for every model.
+- **Stacking ensemble, `oof_auc`, and `test_auc` bugs** ✅ **Fixed**
+  (`app/ml/training/base_models.py`, `app/api/endpoints/training.py`,
+  commit `<pending>`). All four symptoms traced back to two root causes:
+  - `_train_with_cv()` (the shared CV helper used by xgboost, lightgbm,
+    random_forest, adaboost, svm, mlp, knn, decision_tree, and
+    logistic_regression) always took `predict_proba(X_val)[:, 1]` -
+    collapsing every model to a single "probability of class 1" number
+    regardless of how many classes the target actually has. For a 3-class
+    problem this fed the stacking meta-learner only 1/3 of the information
+    per base model, which is almost certainly why the ensemble scored worse
+    than chance (0.316 test accuracy) despite near-perfect base models.
+    Fixed: now produces a full per-class probability matrix for multiclass
+    targets, matching the pattern already used correctly by catboost/
+    gradient_boosting/ridge/linear_discriminant.
+  - `_calculate_auc()` never passed `multi_class='ovr'` to `roc_auc_score`,
+    so it silently raised and returned 0.0 for any 3+ class target,
+    regardless of model - this alone explains `oof_auc` always showing 0.0.
+    `train_decision_tree`/`train_logistic_regression`'s own test-evaluation
+    code also hardcoded `[:, 1]` with no multiclass branch (unlike
+    xgboost/random_forest, which already branched correctly) - this
+    explains why `test_auc` was 0.0 specifically for those two models.
+  - Separately, `EnsembleTrainingRequest.batch_id` defaults to `None` and
+    is always present as a dict key after `request.dict()`, so
+    `params.get('batch_id', dataset_id[:8])` never fell back - producing
+    the literal `"None_ensemble/..."` MinIO path whenever the caller didn't
+    pass `batch_id` explicitly. Fixed with `params.get('batch_id') or
+    dataset_id[:8]`.
+  - The meta-weight enum bug (`"ModelName.XGBOOST"` instead of `"xgboost"`)
+    was `BaseModelTrainingRequest.model_name` keeping the raw `ModelName`
+    enum member through `request.dict()` instead of its `.value`, which then
+    propagated into every downstream dict key. Normalized once at the top
+    of `run_base_model_training`.
+  - **Verified live** by retraining decision_tree/logistic_regression/
+    xgboost/lightgbm/random_forest + the ensemble against the same real
+    batch: `oof_auc` is now real for all 5 models (was 0.0 across the
+    board); `test_auc` for decision_tree/logistic_regression is now 1.0
+    (was 0.0); ensemble test accuracy is now 1.0 (was 0.316); meta-weight
+    keys are plain strings with a healthy mix of positive/negative values
+    (was all-negative with enum-repr keys); artifact path is
+    `508b1c0b-..._ensemble/...` (was `None_ensemble/...`). Same labeling-
+    leakage caveat as above still applies to the "1.0" number itself - the
+    fix is to the mechanics, not to this demo dataset's target choice.
+- Cosmetic, not yet fixed: saved model paths are prefixed `unknown_<modelname>`
+  instead of the real model name, for every model (root cause:
+  `dataset_metadata.get('batch_id', 'unknown')` at the base-model save path -
+  same family of bug as the ensemble's `None_ensemble` issue, just not yet
+  addressed here since base models already train and save successfully
+  despite the cosmetic name).
 - `POST /ml/train/full-pipeline` is an unimplemented stub - it returns "Full
   pipeline training not yet implemented" with a fake job_id. Today, getting
   a model trained means manually sequencing prepare-dataset → 5× base-model

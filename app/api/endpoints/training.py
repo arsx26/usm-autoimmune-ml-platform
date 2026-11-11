@@ -519,7 +519,15 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
         from app.ml.training import BaseModelTrainer
         import time
         
+        # BaseModelTrainingRequest.model_name is typed as the ModelName str-enum,
+        # so request.dict() keeps the enum member itself, not its .value. Since
+        # Enum.__str__ wins over the str mixin, every str(model_name) downstream
+        # (serialized results, oof_predictions dict keys, ensemble meta_weights
+        # keys, MinIO metadata) rendered as "ModelName.XGBOOST" instead of
+        # "xgboost". Normalize once here so everything downstream is a plain str.
         model_name = params['model_name']
+        if hasattr(model_name, 'value'):
+            model_name = model_name.value
         dataset_id = params['dataset_id']
         n_trials = params['n_trials']
         cv_folds = params['cv_folds']
@@ -811,7 +819,11 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
         dataset_id = params['dataset_id']
         meta_learner_type = params.get('meta_learner_type', 'logistic_regression')
         target_column = params.get('target_column', 'labels_disease_classification')
-        batch_id = params.get('batch_id', dataset_id[:8])
+        # EnsembleTrainingRequest declares batch_id: Optional[str] = None, so
+        # request.dict() always includes the key - .get()'s default only
+        # fires when a key is ABSENT, not when it's present but None, so an
+        # omitted batch_id silently produced "None_ensemble/..." MinIO paths.
+        batch_id = params.get('batch_id') or dataset_id[:8]
         
         # Initialize MinIO service early for fallback loading
         try:

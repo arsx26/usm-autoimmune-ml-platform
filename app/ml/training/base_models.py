@@ -541,30 +541,44 @@ class BaseModelTrainer:
         Generic CV training function
         Returns OOF predictions and list of trained fold models
         """
-        oof_preds = np.zeros(len(X_train))
+        # Multiclass needs the full per-class probability matrix for the OOF
+        # predictions to be useful downstream (e.g. as stacking-ensemble meta
+        # features) - collapsing to predict_proba()[:, 1] discards 2+ classes
+        # worth of information and was silently treating every model as binary.
+        n_classes = len(np.unique(y_train))
+        is_binary = n_classes == 2
+        oof_preds = np.zeros(len(X_train)) if is_binary else np.zeros((len(X_train), n_classes))
         fold_models = []
-        
+
         for fold_idx, (train_idx, val_idx) in enumerate(self.skf.split(X_train, y_train)):
             # CRITICAL: Verify no data leakage
             assert len(set(train_idx) & set(val_idx)) == 0, f"DATA LEAKAGE in Fold {fold_idx}: train and val overlap!"
-            
+
             X_tr, X_val = X_train.iloc[train_idx], X_train.iloc[val_idx]
             y_tr, y_val = y_train.iloc[train_idx], y_train.iloc[val_idx]
-            
+
             model = model_class(**params)
             model.fit(X_tr, y_tr)
-            
-            oof_preds[val_idx] = model.predict_proba(X_val)[:, 1]
+
+            if is_binary:
+                oof_preds[val_idx] = model.predict_proba(X_val)[:, 1]
+            else:
+                oof_preds[val_idx] = model.predict_proba(X_val)
             fold_models.append(model)
-            
+
             logger.debug(f"Fold {fold_idx + 1} completed")
-        
+
         return oof_preds, fold_models
-    
+
     def _calculate_auc(self, y_true: pd.Series, y_pred: np.ndarray) -> float:
         """Calculate AUC-ROC score"""
         from sklearn.metrics import roc_auc_score
         try:
+            # roc_auc_score raises ValueError for multiclass y_true unless
+            # multi_class is given explicitly - this was silently swallowed by
+            # the except below and reported as oof_auc=0.0 for every model.
+            if len(np.unique(y_true)) > 2:
+                return roc_auc_score(y_true, y_pred, multi_class='ovr', average='macro')
             return roc_auc_score(y_true, y_pred)
         except ValueError:
             return 0.0
@@ -1184,23 +1198,32 @@ class BaseModelTrainer:
         
         # Evaluate on test set if provided
         if X_test is not None and y_test is not None:
+            # Hardcoded [:, 1] assumed binary; for multiclass y_test this made
+            # _calculate_auc raise internally and silently report test_auc=0.0.
+            n_classes_test = len(np.unique(y_train))
+            is_binary_test = n_classes_test == 2
             test_model = fold_models[0]
-            test_proba = test_model.predict_proba(X_test)[:, 1]
+            test_proba_full = test_model.predict_proba(X_test)
+            if is_binary_test:
+                test_proba = test_proba_full[:, 1]
+                test_pred = (test_proba >= 0.5).astype(int)
+            else:
+                test_proba = test_proba_full
+                test_pred = np.argmax(test_proba, axis=1)
             test_auc = self._calculate_auc(y_test, test_proba)
-            
-            test_pred = (test_proba >= 0.5).astype(int)
+
             from sklearn.metrics import precision_score, recall_score, f1_score
             test_precision = precision_score(y_test, test_pred, average='weighted', zero_division=0)
             test_recall = recall_score(y_test, test_pred, average='weighted', zero_division=0)
             test_f1 = f1_score(y_test, test_pred, average='weighted', zero_division=0)
-            
+
             result.update({
                 'test_auc': test_auc,
                 'test_precision': test_precision,
                 'test_recall': test_recall,
                 'test_f1': test_f1
             })
-            
+
             logger.info(f"Decision Tree Test AUC: {test_auc:.4f}, F1: {test_f1:.4f}")
         
         self.models['decision_tree'] = result
@@ -1310,23 +1333,32 @@ class BaseModelTrainer:
                     logger.warning("No scaler available for test evaluation")
                     X_test_eval = X_test
             
+            # Hardcoded [:, 1] assumed binary; for multiclass y_test this made
+            # _calculate_auc raise internally and silently report test_auc=0.0.
+            n_classes_test = len(np.unique(y_train))
+            is_binary_test = n_classes_test == 2
             test_model = fold_models[0]
-            test_proba = test_model.predict_proba(X_test_eval)[:, 1]
+            test_proba_full = test_model.predict_proba(X_test_eval)
+            if is_binary_test:
+                test_proba = test_proba_full[:, 1]
+                test_pred = (test_proba >= 0.5).astype(int)
+            else:
+                test_proba = test_proba_full
+                test_pred = np.argmax(test_proba, axis=1)
             test_auc = self._calculate_auc(y_test, test_proba)
-            
-            test_pred = (test_proba >= 0.5).astype(int)
+
             from sklearn.metrics import precision_score, recall_score, f1_score
             test_precision = precision_score(y_test, test_pred, average='weighted', zero_division=0)
             test_recall = recall_score(y_test, test_pred, average='weighted', zero_division=0)
             test_f1 = f1_score(y_test, test_pred, average='weighted', zero_division=0)
-            
+
             result.update({
                 'test_auc': test_auc,
                 'test_precision': test_precision,
                 'test_recall': test_recall,
                 'test_f1': test_f1
             })
-            
+
             logger.info(f"Logistic Regression Test AUC: {test_auc:.4f}, F1: {test_f1:.4f}")
         
         self.models['logistic_regression'] = result
