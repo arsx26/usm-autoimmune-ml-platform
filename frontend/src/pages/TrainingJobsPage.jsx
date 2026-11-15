@@ -833,7 +833,12 @@ export default function TrainingJobsPage() {
                             {session.bestAuc > 0 && (
                               <div className="text-right flex-shrink-0 mr-2">
                                 <div className="text-[11px] text-gray-400">Best AUC</div>
-                                <div className="font-bold text-sm text-purple-primary">{session.bestAuc.toFixed(3)}</div>
+                                <div className={`font-bold text-sm flex items-center gap-1 justify-end ${session.bestAuc >= 0.99 ? 'text-amber-600' : 'text-purple-primary'}`}>
+                                  {session.bestAuc >= 0.99 && (
+                                    <span title="Suspiciously high — check for data leakage">⚠️</span>
+                                  )}
+                                  {session.bestAuc.toFixed(3)}
+                                </div>
                               </div>
                             )}
                             {completedJobs.length >= 1 && (

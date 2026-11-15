@@ -69,8 +69,14 @@ export default function ClinicalScorecardPage() {
   const loadModels = async () => {
     setLoading(true);
     try {
-      const modelList = await trainingAPI.getModels(100, 0, true, 'completed');
-      setModels(modelList.models || []);
+      const modelList = await trainingAPI.getModels(100);
+      const normalized = (modelList.models || []).map(m => ({
+        id: m.model_id,
+        name: m.model_name,
+        auc: m.test_auc ?? m.oof_auc,
+        trainedAt: m.trained_at
+      }));
+      setModels(normalized);
     } catch (err) {
       console.error('Failed to load models:', err);
       setError('Failed to load models');
@@ -231,7 +237,7 @@ export default function ClinicalScorecardPage() {
                   <option value="">-- Select a trained model --</option>
                   {models.map(model => (
                     <option key={model.id} value={model.id}>
-                      {model.algorithm_name} (AUC: {model.metrics?.auc?.toFixed(4) || 'N/A'}) - {new Date(model.created_at).toLocaleDateString()}
+                      {model.name} (AUC: {model.auc != null ? model.auc.toFixed(4) : 'N/A'}) - {model.trainedAt ? new Date(model.trainedAt).toLocaleDateString() : 'N/A'}
                     </option>
                   ))}
                 </select>

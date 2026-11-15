@@ -141,6 +141,7 @@ export default function ModelComparisonPage() {
             )}
           </div>
           <p className="text-sm text-gray-muted">{model.algorithm}</p>
+          <p className="text-[11px] text-gray-400 font-mono">{model.trainedDate} · {model.id?.slice(0, 8)}</p>
         </div>
         {isSelected && <CheckCircle className="w-5 h-5 text-purple-primary flex-shrink-0" />}
       </div>

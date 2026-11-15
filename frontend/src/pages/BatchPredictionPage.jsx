@@ -58,7 +58,8 @@ export default function BatchPredictionPage() {
         id: model.model_id,
         name: model.model_name,
         algorithm: model.algorithm || extractAlgorithm(model.model_name),
-        accuracy: (model.accuracy * 100).toFixed(2),
+        accuracy: model.test_accuracy != null ? (model.test_accuracy * 100).toFixed(2) :
+                  model.test_auc != null ? (model.test_auc * 100).toFixed(2) : 'N/A',
         modelType: model.model_type,
         trainedDate: model.trained_at ? new Date(model.trained_at).toLocaleDateString() : 'N/A'
       }));

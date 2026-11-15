@@ -152,12 +152,11 @@ export default function DashboardPage() {
       const totalUsers = platformData.users?.total || 0;
       const totalPatients = platformData.patients?.total || 0;
       
-      // Process ML models data (filter by user unless superuser)
+      // Process ML models data — backend already scopes /ml/models/list to the
+      // current user (admins see all); the response has no user_id/username field
+      // to re-filter on here.
       const modelsData = dashboardData.models;
-      const userModels = isSuperuser ? modelsData.models : (modelsData.models || []).filter(m => 
-        String(m.user_id) === String(currentUserId) || m.username === currentUsername
-      );
-      const totalModels = userModels.length;
+      const totalModels = (modelsData.models || []).length;
       
       // Process training data (filter by user unless superuser)
       const trainingData = dashboardData.training;
