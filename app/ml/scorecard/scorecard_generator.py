@@ -588,7 +588,15 @@ class ScorecardGenerator:
         if config['binning']:
             scorecard.binning_ = DynamicBinning.from_dict(config['binning'])
         
-        scorecard.bin_scores_ = config['bin_scores']
+        # bin_scores[feature] is keyed by integer bin index, but JSON object
+        # keys are always strings, so after a save/load round-trip these come
+        # back as "0", "1", ... instead of 0, 1, ... . score() looks them up
+        # with bin_scores_[feature].get(int(idx), 0.0), which would silently
+        # miss every entry and return 0.0 for all features without this fix.
+        scorecard.bin_scores_ = {
+            feature: {int(k): v for k, v in bin_score_map.items()}
+            for feature, bin_score_map in config['bin_scores'].items()
+        }
         scorecard.feature_weights_ = config['feature_weights']
         scorecard.optimal_threshold_ = config['optimal_threshold']
         scorecard.threshold_metrics_ = config.get('threshold_metrics')

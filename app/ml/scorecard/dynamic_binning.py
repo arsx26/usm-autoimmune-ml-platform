@@ -555,6 +555,17 @@ class DynamicBinning:
         
         binning.bin_edges_ = config['bin_edges']
         binning.bin_labels_ = config['bin_labels']
-        binning.bin_stats_ = config['bin_stats']
+        # bin_stats[feature]['bins'] is keyed by integer bin index, but JSON
+        # object keys are always strings, so after a save/load round-trip
+        # through MinIO these come back as "0", "1", ... instead of 0, 1, ...
+        # Coerce them back, or int-keyed lookups elsewhere (e.g.
+        # export_bin_tables_to_csv's bin_stats['bins'][0]) raise KeyError.
+        binning.bin_stats_ = {
+            feature: {
+                **feature_stats,
+                'bins': {int(k): v for k, v in feature_stats['bins'].items()}
+            }
+            for feature, feature_stats in config['bin_stats'].items()
+        }
         
         return binning

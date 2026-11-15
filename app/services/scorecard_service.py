@@ -8,6 +8,7 @@ Implements the "Scoring" section from the research framework:
 - Feature-level scoring
 - Transparent bins for clinical decision support
 """
+import io
 import numpy as np
 import pandas as pd
 from typing import Dict, List, Optional, Tuple, Union
@@ -37,7 +38,34 @@ class ClinicalScorecardService:
     def __init__(self, db: Session):
         self.db = db
         self.minio = get_minio_service()
-    
+
+    def _scorecard_storage_key(self, model_name: str, version: str) -> str:
+        return f"{model_name}/{version}/scorecard.json"
+
+    def _save_scorecard_json(self, model_name: str, version: str, data: Dict) -> None:
+        """Save scorecard config to MinIO using the real minio-py client API
+        (not the boto3-style Bucket=/Key=/Body= calls this used to use, which
+        don't exist on this client and would raise AttributeError)."""
+        body = json.dumps(data, indent=2).encode('utf-8')
+        self.minio.client.put_object(
+            self.minio.models_bucket,
+            self._scorecard_storage_key(model_name, version),
+            io.BytesIO(body),
+            length=len(body),
+            content_type='application/json'
+        )
+
+    def _load_scorecard_json(self, model_name: str, version: str) -> Dict:
+        response = self.minio.client.get_object(
+            self.minio.models_bucket,
+            self._scorecard_storage_key(model_name, version)
+        )
+        try:
+            return json.loads(response.read().decode('utf-8'))
+        finally:
+            response.close()
+            response.release_conn()
+
     def generate_scorecard(
         self,
         model_name: str,
@@ -105,7 +133,22 @@ class ClinicalScorecardService:
                     raise ValueError(
                         f"No model artifacts found in MinIO for {model_name}/{version}. Please retrain this model."
                     )
-            prediction_proba = model.predict_proba(X)[0]
+            try:
+                from app.ml.training.ensemble import StackingEnsemble
+                is_stacking = isinstance(model, StackingEnsemble)
+            except Exception:
+                is_stacking = False
+
+            if is_stacking:
+                # Ensemble models don't take raw features directly - predict_proba()
+                # expects a dict of each base model's own predictions. Reuse the
+                # already-correct logic from MLInferenceService instead of
+                # duplicating it here.
+                from app.services.ml_inference_service import MLInferenceService
+                inference_service = MLInferenceService(self.db)
+                prediction_proba = inference_service._predict_with_stacking_ensemble(model, metadata, X)
+            else:
+                prediction_proba = model.predict_proba(X)[0]
             
             # Get class mapping
             class_mapping = metadata.get('class_mapping', {})
@@ -488,19 +531,51 @@ class ClinicalScorecardService:
             model = self.minio.load_model(model_name, version)
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
-            
+
+            # The scorecard is fundamentally a binary risk tool (Youden Index,
+            # 0-100 score, Low/High risk groups). For a multi-class target, collapse
+            # it to binary ourselves rather than relying on ScorecardGenerator's
+            # internal ">=1" assumption, which treats class index as an ordinal
+            # severity rank. That assumption breaks for targets whose class indices
+            # aren't severity-ordered (e.g. LabelEncoder sorts alphabetically, so
+            # "Lupus-nephritis" can land on index 0 even though it's the most severe
+            # outcome). Instead, treat the majority class as the low-risk baseline
+            # and everything else as high-risk - correct for this kind of
+            # presence/absence-of-involvement label, and a reasonable default
+            # generally.
+            class_mapping = metadata.get('class_mapping', {})
+            idx_to_class = {v: k for k, v in class_mapping.items()}
+            class_binarization = None
+            y_train_fit = y_train
+            y_test_fit = y_test
+            if y_train.nunique() > 2:
+                majority_idx = int(y_train.value_counts().idxmax())
+                low_risk_label = idx_to_class.get(majority_idx, str(majority_idx))
+                high_risk_labels = [v for k, v in idx_to_class.items() if k != majority_idx]
+                y_train_fit = (y_train != majority_idx).astype(int)
+                if y_test is not None:
+                    y_test_fit = (y_test != majority_idx).astype(int)
+                class_binarization = {
+                    'low_risk_class': low_risk_label,
+                    'high_risk_classes': high_risk_labels
+                }
+                logger.info(
+                    f"Collapsing {y_train.nunique()}-class target to binary risk for scorecard: "
+                    f"low_risk='{low_risk_label}', high_risk={high_risk_labels}"
+                )
+
             # Initialize scorecard generator
             scorecard_gen = ScorecardGenerator(
                 binning_method=binning_method,
                 n_bins=n_bins,
                 use_youden=use_youden
             )
-            
+
             # Fit scorecard on training data
             logger.info("Fitting scorecard with dynamic binning...")
             scorecard_gen.fit(
                 X_train=X_train[feature_names],
-                y_train=y_train,
+                y_train=y_train_fit,
                 model=model,
                 feature_names=feature_names
             )
@@ -527,28 +602,24 @@ class ClinicalScorecardService:
                 'scorecard_config': scorecard_gen.to_dict(),
                 'bin_tables': bin_tables.to_dict(orient='records'),
                 'optimal_threshold': scorecard_gen.optimal_threshold_,
-                'train_performance': train_performance
+                'train_performance': train_performance,
+                'class_binarization': class_binarization
             }
-            
+
             # Calculate test performance if test data provided
             if X_test is not None and y_test is not None:
                 logger.info("Calculating test set performance...")
                 test_performance = scorecard_gen.get_risk_stratification_performance(
                     X_test[feature_names],
-                    y_test
+                    y_test_fit
                 )
                 result['test_performance'] = test_performance
-            
+
             # Save scorecard to MinIO
             logger.info("Saving scorecard to MinIO...")
-            scorecard_key = f"{model_name}/{version}/scorecard.json"
-            self.minio.minio_client.put_object(
-                Bucket=self.minio.model_bucket,
-                Key=scorecard_key,
-                Body=json.dumps(result, indent=2).encode('utf-8'),
-                ContentType='application/json'
-            )
-            
+            scorecard_key = self._scorecard_storage_key(model_name, version)
+            self._save_scorecard_json(model_name, version, result)
+
             logger.info(f"Dynamic scorecard generated and saved: {scorecard_key}")
             
             return result
@@ -575,16 +646,11 @@ class ClinicalScorecardService:
         """
         try:
             # Load scorecard configuration
-            scorecard_key = f"{model_name}/{version}/scorecard.json"
-            scorecard_data = self.minio.minio_client.get_object(
-                Bucket=self.minio.model_bucket,
-                Key=scorecard_key
-            )
-            scorecard_config = json.loads(scorecard_data['Body'].read().decode('utf-8'))
-            
+            scorecard_config = self._load_scorecard_json(model_name, version)
+
             # Reconstruct scorecard generator
             scorecard_gen = ScorecardGenerator.from_dict(scorecard_config['scorecard_config'])
-            
+
             # Prepare patient data
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
@@ -614,15 +680,15 @@ class ClinicalScorecardService:
             
             # Determine risk group
             risk_groups, _ = scorecard_gen.predict_risk_group(df[feature_names])
-            risk_group = "High Risk" if risk_groups[0] == 1 else "Low Risk"
-            
+            risk_group = "HIGH_RISK" if risk_groups[0] == 1 else "LOW_RISK"
+
             result = {
                 'model_name': model_name,
                 'version': version,
                 'total_score': total_score,
                 'optimal_threshold': scorecard_gen.optimal_threshold_,
                 'risk_group': risk_group,
-                'risk_level': 1 if risk_group == "High Risk" else 0
+                'risk_level': 1 if risk_group == "HIGH_RISK" else 0
             }
             
             if return_breakdown:
@@ -675,17 +741,12 @@ class ClinicalScorecardService:
             logger.info(f"Exporting scorecard reports for {model_name}/{version}")
             
             # Load scorecard configuration
-            scorecard_key = f"{model_name}/{version}/scorecard.json"
-            scorecard_data = self.minio.minio_client.get_object(
-                Bucket=self.minio.model_bucket,
-                Key=scorecard_key
-            )
-            scorecard_config = json.loads(scorecard_data['Body'].read().decode('utf-8'))
-            
+            scorecard_config = self._load_scorecard_json(model_name, version)
+
             # Reconstruct scorecard generator
             from app.ml.scorecard.scorecard_generator import ScorecardGenerator
             scorecard_gen = ScorecardGenerator.from_dict(scorecard_config['scorecard_config'])
-            
+
             # Export comprehensive report
             report_files = scorecard_gen.export_comprehensive_report(
                 output_dir=output_dir,
@@ -725,17 +786,12 @@ class ClinicalScorecardService:
         """
         try:
             # Load scorecard
-            scorecard_key = f"{model_name}/{version}/scorecard.json"
-            scorecard_data = self.minio.minio_client.get_object(
-                Bucket=self.minio.model_bucket,
-                Key=scorecard_key
-            )
-            scorecard_config = json.loads(scorecard_data['Body'].read().decode('utf-8'))
-            
+            scorecard_config = self._load_scorecard_json(model_name, version)
+
             # Reconstruct scorecard generator
             from app.ml.scorecard.scorecard_generator import ScorecardGenerator
             scorecard_gen = ScorecardGenerator.from_dict(scorecard_config['scorecard_config'])
-            
+
             # Export bin tables
             result_path = scorecard_gen.export_bin_tables_to_csv(
                 output_path=output_path,
@@ -773,13 +829,8 @@ class ClinicalScorecardService:
         """
         try:
             # Load scorecard and model metadata
-            scorecard_key = f"{model_name}/{version}/scorecard.json"
-            scorecard_data = self.minio.minio_client.get_object(
-                Bucket=self.minio.model_bucket,
-                Key=scorecard_key
-            )
-            scorecard_config = json.loads(scorecard_data['Body'].read().decode('utf-8'))
-            
+            scorecard_config = self._load_scorecard_json(model_name, version)
+
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
             

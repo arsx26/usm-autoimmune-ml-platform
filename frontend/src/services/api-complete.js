@@ -593,7 +593,7 @@ export const scorecardAPI = {
    * @returns {Promise<{scorecard_id: string, bin_tables: array, threshold: number}>}
    */
   generateScorecard: async (modelId, config = {}) => {
-    const response = await api.post('/scorecard/generate', {
+    const response = await api.post('/ml/scorecard/generate', {
       model_id: modelId,
       binning_method: config.binningMethod || 'rolling_mean',
       num_bins: config.numBins || 4,
@@ -609,7 +609,7 @@ export const scorecardAPI = {
    * @returns {Promise<{feature_name: string, bin_tables: array}>}
    */
   getBinScoreTables: async (scorecardId, featureName = null) => {
-    const response = await api.get(`/scorecard/${scorecardId}/bin-tables`, {
+    const response = await api.get(`/ml/scorecard/${scorecardId}/bin-tables`, {
       params: { feature_name: featureName }
     });
     return response.data;
@@ -621,7 +621,7 @@ export const scorecardAPI = {
    * @returns {Promise<{threshold: number, youden_index: number, sensitivity: number, specificity: number}>}
    */
   getRiskStratification: async (scorecardId) => {
-    const response = await api.get(`/scorecard/${scorecardId}/risk-stratification`);
+    const response = await api.get(`/ml/scorecard/${scorecardId}/risk-stratification`);
     return response.data;
   },
 
@@ -632,7 +632,7 @@ export const scorecardAPI = {
    * @returns {Promise<{total_score: number, risk_group: string, feature_scores: array}>}
    */
   calculatePatientScore: async (scorecardId, patientData) => {
-    const response = await api.post(`/scorecard/${scorecardId}/calculate-score`, {
+    const response = await api.post(`/ml/scorecard/${scorecardId}/calculate-score`, {
       patient_data: patientData
     });
     return response.data;
@@ -645,7 +645,7 @@ export const scorecardAPI = {
    * @returns {Promise<Blob>}
    */
   exportScorecardCSV: async (scorecardId, exportType = 'comprehensive') => {
-    const response = await api.get(`/scorecard/${scorecardId}/export`, {
+    const response = await api.get(`/ml/scorecard/${scorecardId}/export`, {
       params: { export_type: exportType },
       responseType: 'blob'
     });

@@ -170,6 +170,17 @@ class MLInferenceService:
         batch_id = metadata.get('batch_id', '')
         batch_prefix = batch_id[:8] if len(batch_id) >= 8 else batch_id
 
+        # The meta-learner was trained on out-of-fold base predictions whose shape
+        # depends on the task (see base_models._train_with_cv):
+        #   - binary:     one positive-class probability per base model  -> shape (1,)
+        #   - multiclass: the full per-class probability row per model    -> shape (1, n_classes)
+        # Inference must reproduce that exact shape or the meta-scaler rejects the input.
+        is_binary = bool(getattr(ensemble, 'is_binary', True))
+        n_classes = int(getattr(ensemble, 'n_classes', 2) or 2)
+
+        def _zero_pred():
+            return np.array([0.0]) if is_binary else np.zeros((1, n_classes))
+
         base_predictions: Dict[str, np.ndarray] = {}
         for base_name in ensemble.base_model_names:
             info = base_model_minio_info.get(base_name)
@@ -183,7 +194,7 @@ class MLInferenceService:
                 bm_version = self._find_model_version_in_minio(bm_minio_name)
                 if not bm_version:
                     logger.warning(f"Cannot find base model {bm_minio_name} in MinIO; using zero")
-                    base_predictions[base_name] = np.array([0.0])
+                    base_predictions[base_name] = _zero_pred()
                     continue
                 n_folds = self._count_fold_models_in_minio(bm_minio_name, bm_version)
                 if n_folds == 0:
@@ -194,14 +205,18 @@ class MLInferenceService:
                 try:
                     fm = self.minio.load_model(bm_minio_name, bm_version, fold_id=fold_idx)
                     prob = fm.predict_proba(X)  # Shape: (1, n_classes)
-                    fold_preds.append(prob[:, -1])  # positive-class column
+                    if is_binary:
+                        fold_preds.append(prob[:, -1])  # (1,) positive-class column
+                    else:
+                        fold_preds.append(prob)         # (1, n_classes) full per-class row
                 except Exception as e:
                     logger.warning(f"Cannot load {bm_minio_name} fold {fold_idx}: {e}")
 
             if fold_preds:
-                base_predictions[base_name] = np.mean(fold_preds, axis=0)  # (1,)
+                # (1,) for binary, (1, n_classes) for multiclass
+                base_predictions[base_name] = np.mean(fold_preds, axis=0)
             else:
-                base_predictions[base_name] = np.array([0.0])
+                base_predictions[base_name] = _zero_pred()
 
         # Run meta-learner
         ensemble_out = ensemble.predict_proba(base_predictions)

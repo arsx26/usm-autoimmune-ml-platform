@@ -4,17 +4,22 @@ USMA-47: Clinical Scorecard System
 USMA-43: Model Comparison Dashboard
 """
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
+import base64
 import logging
+import os
+import tempfile
 
 from app.core.database import get_db
 from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
-from app.models.training_job import TrainingJob
+from app.models.training_job import TrainingJob, JobType
 from app.services.scorecard_service import ClinicalScorecardService
 from app.services.minio_service import get_minio_service
+from app.ml.scorecard.scorecard_generator import ScorecardGenerator
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -68,6 +73,134 @@ class ScorecardByJobRequest(BaseModel):
     job_id: str = Field(..., description="Training job ID (model_id from models/list)")
     patient_data: Dict[str, Any] = Field(..., description="Patient features")
     include_feature_scores: bool = Field(default=True, description="Include feature-level scores")
+
+
+class DynamicScorecardRequest(BaseModel):
+    """Request to generate a research-grade dynamic-binning scorecard"""
+    model_id: str = Field(..., description="Training job ID (model_id from models/list)")
+    binning_method: str = Field(default="rolling_mean", description="Dynamic binning strategy")
+    num_bins: int = Field(default=4, description="Target number of bins per feature")
+    use_youden_optimization: bool = Field(default=True, description="Use Youden Index for optimal threshold")
+
+
+class DynamicScorecardResponse(BaseModel):
+    """Response from dynamic scorecard generation"""
+    scorecard_id: str
+    bin_tables: List[Dict[str, Any]]
+    threshold: Optional[float] = None
+
+
+class CalculateScoreRequest(BaseModel):
+    """Request to score a single patient against a generated dynamic scorecard"""
+    patient_data: Dict[str, Any] = Field(..., description="Patient features")
+
+
+# ============================================
+# Dynamic Scorecard Helpers (research-grade binning system)
+# ============================================
+
+def _resolve_model_id_to_minio(db: Session, model_id: str):
+    """Resolve a training job id into its (job, minio_model_name, minio_version)."""
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == model_id).first()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Training job not found: {model_id}")
+
+    artifact_paths = job.artifact_paths or []
+    if not artifact_paths:
+        result_data = job.result or {}
+        single_path = result_data.get("model_artifact_path", "")
+        if single_path:
+            artifact_paths = [single_path]
+
+    if not artifact_paths:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No model artifacts found for job {model_id}. The model may not have been saved to MinIO."
+        )
+
+    parts = artifact_paths[0].split("/")
+    if len(parts) < 2:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Unexpected artifact path format: {artifact_paths[0]}"
+        )
+    return job, parts[0], parts[1]
+
+
+def _regenerate_dataset_for_job(db: Session, job: TrainingJob) -> Dict[str, Any]:
+    """
+    Deterministically regenerate the exact train/test split a BASE_MODEL/ENSEMBLE job
+    was trained on, by re-running dataset generation with the same stored params
+    (same random_state, so the split is reproducible). Train/test data isn't persisted
+    anywhere else, so this is the only way to recover it for scorecard fitting.
+    """
+    if not job.dataset_id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Training job {job.job_id} has no associated dataset_id"
+        )
+    dataset_job = db.query(TrainingJob).filter(TrainingJob.job_id == job.dataset_id).first()
+    if not dataset_job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Dataset generation job not found: {job.dataset_id}"
+        )
+    from app.ml.training.dataset_generator import DatasetGenerator
+    return DatasetGenerator(db).generate_training_dataset(**dataset_job.params)
+
+
+def _reverse_lookup_job_by_model_version(db: Session, model_name: str, version: str) -> Optional[TrainingJob]:
+    """Find the BASE_MODEL/ENSEMBLE job whose MinIO artifact matches (model_name, version)."""
+    prefix = f"{model_name}/{version}/"
+    jobs = db.query(TrainingJob).filter(
+        TrainingJob.job_type.in_([JobType.BASE_MODEL, JobType.ENSEMBLE])
+    ).all()
+    for j in jobs:
+        for p in (j.artifact_paths or []):
+            if p.startswith(prefix):
+                return j
+    return None
+
+
+def _encode_scorecard_id(model_name: str, version: str) -> str:
+    """Base64-urlsafe-encode model_name|version to avoid separator collisions
+    (model names contain hyphens/underscores, versions are timestamp strings)."""
+    raw = f"{model_name}|{version}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def _decode_scorecard_id(scorecard_id: str):
+    try:
+        raw = base64.urlsafe_b64decode(scorecard_id.encode("ascii")).decode("utf-8")
+        model_name, version = raw.split("|", 1)
+        return model_name, version
+    except Exception:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid scorecard_id: {scorecard_id}")
+
+
+def _group_bin_tables(flat_records: List[Dict], feature_name: Optional[str] = None) -> List[Dict]:
+    """
+    Group the service's flat Feature/Bin/Score/Count/Percentage rows (one row per
+    feature-bin) into the {feature, bins: [{range_label, score, count, proportion}]}
+    shape ClinicalScorecardPage.jsx actually reads. Percentage is stored 0-100;
+    the frontend multiplies proportion by 100, so it's rescaled to 0-1 here.
+    """
+    grouped: Dict[str, List[Dict]] = {}
+    order: List[str] = []
+    for row in flat_records:
+        feat = row.get("Feature")
+        if feature_name and feat != feature_name:
+            continue
+        if feat not in grouped:
+            grouped[feat] = []
+            order.append(feat)
+        grouped[feat].append({
+            "range_label": row.get("Bin"),
+            "score": row.get("Score"),
+            "count": row.get("Count"),
+            "proportion": (row.get("Percentage") or 0.0) / 100.0
+        })
+    return [{"feature": feat, "bins": grouped[feat]} for feat in order]
 
 
 # ============================================
@@ -309,6 +442,232 @@ async def generate_batch_scorecards(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Batch scorecard generation failed: {str(e)}"
+        )
+
+
+# ============================================
+# Dynamic Scorecard Endpoints (research-grade dynamic binning system)
+# ============================================
+
+@router.post("/scorecard/generate", response_model=DynamicScorecardResponse)
+async def generate_dynamic_scorecard_route(
+    request: DynamicScorecardRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_researcher_or_admin)
+):
+    """
+    Generate a research-grade white-box scorecard with dynamic binning for a
+    trained model (base model or ensemble).
+
+    Regenerates the model's exact train/test split deterministically (same
+    random_state as training) since it isn't persisted anywhere, fits the
+    dynamic-binning scorecard on it, and saves the result to MinIO under
+    `{model_name}/{version}/scorecard.json` for the other /scorecard/{scorecard_id}
+    routes to read.
+    """
+    try:
+        job, model_name, version = _resolve_model_id_to_minio(db, request.model_id)
+        dataset_result = _regenerate_dataset_for_job(db, job)
+
+        scorecard_service = ClinicalScorecardService(db)
+        result = scorecard_service.generate_dynamic_scorecard(
+            model_name=model_name,
+            version=version,
+            X_train=dataset_result["X_train"],
+            y_train=dataset_result["y_train"],
+            X_test=dataset_result.get("X_test"),
+            y_test=dataset_result.get("y_test"),
+            binning_method=request.binning_method,
+            n_bins=request.num_bins,
+            use_youden=request.use_youden_optimization
+        )
+
+        scorecard_id = _encode_scorecard_id(model_name, version)
+        bin_tables = _group_bin_tables(result["bin_tables"])
+
+        return DynamicScorecardResponse(
+            scorecard_id=scorecard_id,
+            bin_tables=bin_tables,
+            threshold=result.get("optimal_threshold")
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Dynamic scorecard generation error: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to generate dynamic scorecard: {str(e)}"
+        )
+
+
+@router.get("/scorecard/{scorecard_id}/bin-tables")
+async def get_scorecard_bin_tables(
+    scorecard_id: str,
+    feature_name: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """Get transparent bin-score tables for a generated dynamic scorecard."""
+    try:
+        model_name, version = _decode_scorecard_id(scorecard_id)
+        scorecard_service = ClinicalScorecardService(db)
+        scorecard_config = scorecard_service._load_scorecard_json(model_name, version)
+        return _group_bin_tables(scorecard_config["bin_tables"], feature_name)
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error loading bin tables for {scorecard_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scorecard not found or unreadable: {scorecard_id}"
+        )
+
+
+@router.get("/scorecard/{scorecard_id}/risk-stratification")
+async def get_scorecard_risk_stratification(
+    scorecard_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """Get Youden-optimized threshold and risk stratification performance."""
+    try:
+        model_name, version = _decode_scorecard_id(scorecard_id)
+        scorecard_service = ClinicalScorecardService(db)
+        scorecard_config = scorecard_service._load_scorecard_json(model_name, version)
+
+        threshold_metrics = (scorecard_config.get("train_performance") or {}).get("threshold_metrics") or {}
+
+        return {
+            "threshold": threshold_metrics.get("threshold", scorecard_config.get("optimal_threshold")),
+            "youden_index": threshold_metrics.get("youden_j"),
+            "sensitivity": threshold_metrics.get("sensitivity"),
+            "specificity": threshold_metrics.get("specificity"),
+            "test_performance": scorecard_config.get("test_performance"),
+            "class_binarization": scorecard_config.get("class_binarization")
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error loading risk stratification for {scorecard_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Scorecard not found or unreadable: {scorecard_id}"
+        )
+
+
+@router.post("/scorecard/{scorecard_id}/calculate-score")
+async def calculate_patient_score_route(
+    scorecard_id: str,
+    request: CalculateScoreRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """Score a single patient against a generated dynamic scorecard."""
+    try:
+        model_name, version = _decode_scorecard_id(scorecard_id)
+        scorecard_service = ClinicalScorecardService(db)
+        return scorecard_service.score_patient_dynamic(
+            model_name=model_name,
+            version=version,
+            patient_data=request.patient_data,
+            return_breakdown=True
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error calculating patient score for {scorecard_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to calculate patient score: {str(e)}"
+        )
+
+
+@router.get("/scorecard/{scorecard_id}/export")
+async def export_scorecard_csv(
+    scorecard_id: str,
+    export_type: str = "comprehensive",
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_researcher_or_admin)
+):
+    """
+    Export scorecard reports to CSV.
+
+    export_type:
+    - bin_tables: transparent bin-score tables for all features
+    - threshold_report: Youden threshold, score stats, risk stratification performance
+    - patient_scores: per-patient scores for the model's held-out test cohort
+    - comprehensive: all of the above, concatenated into one file
+    """
+    try:
+        model_name, version = _decode_scorecard_id(scorecard_id)
+        scorecard_service = ClinicalScorecardService(db)
+        scorecard_config = scorecard_service._load_scorecard_json(model_name, version)
+        scorecard_gen = ScorecardGenerator.from_dict(scorecard_config["scorecard_config"])
+
+        X_test = y_test = None
+        if export_type in ("patient_scores", "comprehensive"):
+            job = _reverse_lookup_job_by_model_version(db, model_name, version)
+            if job is not None:
+                try:
+                    dataset_result = _regenerate_dataset_for_job(db, job)
+                    X_test = dataset_result.get("X_test")
+                    y_test = dataset_result.get("y_test")
+                except HTTPException:
+                    X_test = y_test = None
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            if export_type == "bin_tables":
+                path = scorecard_gen.export_bin_tables_to_csv(os.path.join(tmp_dir, "bin_tables.csv"))
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+            elif export_type == "threshold_report":
+                path = scorecard_gen.export_threshold_report_to_csv(
+                    os.path.join(tmp_dir, "threshold_report.csv"), X_test=X_test, y_test=y_test
+                )
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+            elif export_type == "patient_scores":
+                if X_test is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="No test cohort available to export patient scores for this model"
+                    )
+                feature_names = list(scorecard_gen.bin_scores_.keys())
+                path = scorecard_gen.export_patient_scores_to_csv(
+                    X_test[feature_names], os.path.join(tmp_dir, "patient_scores.csv")
+                )
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read()
+
+            else:  # comprehensive
+                report_files = scorecard_gen.export_comprehensive_report(
+                    output_dir=tmp_dir, model_name=model_name, version=version, X_test=X_test, y_test=y_test
+                )
+                sections = []
+                for name, p in report_files.items():
+                    with open(p, "r", encoding="utf-8") as f:
+                        sections.append(f"=== {name} ===\n{f.read()}")
+                content = "\n\n".join(sections)
+
+        return Response(
+            content=content,
+            media_type="text/csv",
+            headers={"Content-Disposition": f'attachment; filename="scorecard_{export_type}.csv"'}
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Error exporting scorecard CSV for {scorecard_id}: {e}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to export scorecard: {str(e)}"
         )
 
 
