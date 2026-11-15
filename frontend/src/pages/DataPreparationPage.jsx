@@ -944,7 +944,7 @@ export default function DataPreparationPage() {
 
   return (
     <DashboardLayout>
-      <div className="min-h-screen flex flex-col" style={{ background: 'linear-gradient(135deg, #EBEBEE 0%, #E8E5F5 50%, #F0EDF8 100%)', zoom: 0.75 }}>
+      <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.75 }}>
         
         {/* QUEUE VIEW: Show dataset list with ML prep status */}
         {viewMode === 'queue' && (

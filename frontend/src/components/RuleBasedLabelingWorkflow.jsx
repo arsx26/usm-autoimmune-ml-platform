@@ -166,7 +166,15 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
     try {
       const stats = await labelingAPI.getLabelStatistics(null, batchId, targetColumn);
       console.log('[RuleBasedLabeling] Statistics fetched:', stats);
-      setLabelStats(stats);
+      // Backend returns labeled_count/unlabeled_count/progress_percentage/label_distribution —
+      // map to the *_records/labeling_progress/labels names this component renders.
+      setLabelStats({
+        total_records: stats.total_records || 0,
+        labeled_records: stats.labeled_count || 0,
+        unlabeled_records: stats.unlabeled_count || 0,
+        labeling_progress: stats.progress_percentage || 0,
+        labels: stats.label_distribution || {}
+      });
     } catch (error) {
       console.error('Failed to fetch label statistics:', error);
       // Set default empty stats to prevent undefined errors
@@ -308,7 +316,9 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
     }
     setSuggesting(true);
     try {
-      const response = await labelingAPI.getUnlabeledRecords(null, batchId, 200, 0, 'labels_disease_classification');
+      // Use the actual target column being labeled (not a hardcoded one) so the "unlabeled"
+      // filter doesn't shrink/bias the sample once some records are already labeled under it.
+      const response = await labelingAPI.getUnlabeledRecords(null, batchId, 200, 0, targetColumn);
       const records = response.unlabeled_records || [];
       const values = records
         .map(r => getValueByPath(r.data || {}, sourceColumn))
