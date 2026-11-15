@@ -106,17 +106,13 @@ export default function DashboardLayout({ children }) {
       <aside
         onClick={() => !sidebarExpanded && setSidebarExpanded(true)}
         className="fixed left-0 top-0 h-screen flex flex-col transition-all duration-300 ease-out overflow-hidden"
-        style={{ 
-          width: sidebarExpanded ? '200px' : '64px', 
+        style={{
+          width: sidebarExpanded ? '200px' : '64px',
           zIndex: 9999,
           cursor: sidebarExpanded ? 'default' : 'pointer',
           fontSize: '80%',
-          background: 'linear-gradient(180deg, #0A0118 0%, #120325 45%, #1A0633 100%)',
-          backgroundImage: `
-            linear-gradient(180deg, #0A0118 0%, #120325 45%, #1A0633 100%),
-            url("data:image/svg+xml,%3Csvg viewBox='0 0 400 400' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='0.03'/%3E%3C/svg%3E")
-          `,
-          backgroundBlendMode: 'overlay'
+          background: 'linear-gradient(180deg, #FFFFFF 0%, #F6F2FC 50%, #EDE4FA 100%)',
+          borderRight: '1px solid rgba(124,58,237,0.08)'
         }}
       >
         {/* Soft atmospheric glow at top */}
@@ -124,11 +120,11 @@ export default function DashboardLayout({ children }) {
           className={`absolute w-[240px] h-[180px] -top-20 -left-10 rounded-full pointer-events-none transition-opacity duration-300 ${
             sidebarExpanded ? 'opacity-100' : 'opacity-0'
           }`}
-          style={{ background: 'radial-gradient(circle, rgba(168, 85, 247, 0.15) 0%, rgba(124, 58, 237, 0.08) 40%, transparent 70%)' }}
+          style={{ background: 'radial-gradient(circle, rgba(168, 85, 247, 0.12) 0%, rgba(124, 58, 237, 0.06) 40%, transparent 70%)' }}
         />
 
         {/* Brand with Toggle */}
-        <div className="h-16 flex items-center justify-center border-b border-white/[0.06] relative z-10" style={{ paddingTop: '8px', paddingLeft: sidebarExpanded ? '12px' : '0', paddingRight: sidebarExpanded ? '12px' : '0', gap: sidebarExpanded ? '10px' : '0' }}>
+        <div className="h-16 flex items-center justify-center border-b border-black/[0.06] relative z-10" style={{ paddingTop: '8px', paddingLeft: sidebarExpanded ? '12px' : '0', paddingRight: sidebarExpanded ? '12px' : '0', gap: sidebarExpanded ? '10px' : '0' }}>
           <div
             onClick={(e) => {
               e.stopPropagation();
@@ -185,7 +181,7 @@ export default function DashboardLayout({ children }) {
           </div>
           
           {sidebarExpanded && (
-            <span className="font-syne font-extrabold text-[15px] text-white tracking-wide whitespace-nowrap flex items-center gap-1.5">
+            <span className="font-syne font-extrabold text-[15px] text-[#1E1B4B] tracking-wide whitespace-nowrap flex items-center gap-1.5">
               MyAria-i
               <Copyright className="w-3 h-3" />
             </span>
@@ -195,7 +191,7 @@ export default function DashboardLayout({ children }) {
           {sidebarExpanded && (
             <button
               onClick={() => setSidebarExpanded(false)}
-              className="p-1.5 rounded-md hover:bg-white/[0.08] text-white/[0.42] hover:text-white/[0.78] transition-all cursor-pointer"
+              className="p-1.5 rounded-md hover:bg-[#7C3AED]/[0.08] text-[#1E1B4B]/40 hover:text-[#1E1B4B]/80 transition-all cursor-pointer"
               title="Close sidebar"
             >
               <PanelLeftClose className="w-3.5 h-3.5" />
@@ -210,7 +206,7 @@ export default function DashboardLayout({ children }) {
               <div className={`px-4 pb-2 transition-opacity duration-150 pointer-events-none ${
                 sidebarExpanded ? 'opacity-100' : 'opacity-0'
               }`}>
-                <span className="text-[10px] font-medium tracking-[0.12em] uppercase text-white/30 whitespace-nowrap">
+                <span className="text-[10px] font-medium tracking-[0.12em] uppercase text-[#1E1B4B]/35 whitespace-nowrap">
                   {section.label}
                 </span>
               </div>
@@ -229,14 +225,13 @@ export default function DashboardLayout({ children }) {
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 transition-all duration-250 relative group/item cursor-pointer rounded-2xl ${
                         isActive
-                          ? 'text-white'
-                          : 'text-white/70 hover:text-white hover:bg-white/[0.04]'
+                          ? 'text-[#6D28D9] font-medium'
+                          : 'text-[#2A2550]/65 hover:text-[#1E1B4B] hover:bg-[#7C3AED]/[0.05]'
                       }`}
-                      style={{ 
+                      style={{
                         pointerEvents: 'auto',
-                        backgroundColor: isActive ? 'rgba(255,255,255,0.08)' : 'transparent',
-                        backdropFilter: isActive ? 'blur(12px)' : 'none',
-                        border: isActive ? '1px solid rgba(255,255,255,0.08)' : '1px solid transparent',
+                        backgroundColor: isActive ? 'rgba(124,58,237,0.10)' : 'transparent',
+                        border: isActive ? '1px solid rgba(124,58,237,0.16)' : '1px solid transparent',
                         transform: 'translateX(0)',
                         transitionProperty: 'all'
                       }}
@@ -253,10 +248,10 @@ export default function DashboardLayout({ children }) {
                       {isActive && (
                         <div 
                           className="absolute -left-2 top-1/2 -translate-y-1/2 w-1 h-7 rounded-r-full pointer-events-none" 
-                          style={{ 
+                          style={{
                             background: 'linear-gradient(180deg, #A855F7, #7C3AED)',
-                            boxShadow: '0 0 20px rgba(168,85,247,0.4)'
-                          }} 
+                            boxShadow: '0 0 14px rgba(168,85,247,0.35)'
+                          }}
                         />
                       )}
                       <Icon className="w-[15px] h-[15px] flex-shrink-0 pointer-events-none" strokeWidth={1.5} />
@@ -288,7 +283,7 @@ export default function DashboardLayout({ children }) {
           <div className={`mb-3 transition-opacity duration-150 ${
             sidebarExpanded ? 'opacity-100' : 'opacity-0'
           }`}>
-            <div className="text-[9px] text-white/[0.28] text-left font-medium">
+            <div className="text-[9px] text-[#1E1B4B]/35 text-left font-medium">
               powered by
             </div>
             <div
@@ -307,10 +302,9 @@ export default function DashboardLayout({ children }) {
           <div 
             className="rounded-2xl transition-all duration-300 flex items-center justify-center"
             style={{
-              background: sidebarExpanded ? 'rgba(255,255,255,0.08)' : 'transparent',
-              backdropFilter: sidebarExpanded ? 'blur(12px)' : 'none',
-              border: sidebarExpanded ? '1px solid rgba(255,255,255,0.08)' : '1px solid transparent',
-              boxShadow: sidebarExpanded ? 'inset 0 1px 0 rgba(255,255,255,0.15), 0 8px 32px rgba(0,0,0,0.12)' : 'none',
+              background: sidebarExpanded ? 'rgba(124,58,237,0.06)' : 'transparent',
+              border: sidebarExpanded ? '1px solid rgba(124,58,237,0.14)' : '1px solid transparent',
+              boxShadow: sidebarExpanded ? 'inset 0 1px 0 rgba(255,255,255,0.7), 0 8px 24px rgba(124,58,237,0.08)' : 'none',
               padding: sidebarExpanded ? '10px' : '8px',
               gap: sidebarExpanded ? '10px' : '0',
             }}
@@ -332,7 +326,7 @@ export default function DashboardLayout({ children }) {
                 className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2"
                 style={{
                   background: 'linear-gradient(135deg, #10B981, #059669)',
-                  borderColor: '#1A0633',
+                  borderColor: '#FFFFFF',
                   boxShadow: '0 0 8px rgba(16,185,129,0.5)'
                 }}
               />
@@ -343,15 +337,15 @@ export default function DashboardLayout({ children }) {
                 onClick={() => navigate('/profile')}
                 className="overflow-hidden flex-1 text-left cursor-pointer"
               >
-                <div className="text-[11px] font-semibold text-white whitespace-nowrap truncate">{user?.full_name || 'User'}</div>
-                <div className="text-[9px] text-white/[0.42] whitespace-nowrap capitalize">{user?.role || 'AI Engineer'}</div>
+                <div className="text-[11px] font-semibold text-[#1E1B4B] whitespace-nowrap truncate">{user?.full_name || 'User'}</div>
+                <div className="text-[9px] text-[#1E1B4B]/45 whitespace-nowrap capitalize">{user?.role || 'AI Engineer'}</div>
               </button>
             )}
 
             {sidebarExpanded && (
               <button
                 onClick={handleLogout}
-                className="ml-auto p-1.5 rounded-lg hover:bg-white/[0.08] text-white/[0.42] hover:text-white cursor-pointer transition-all duration-150"
+                className="ml-auto p-1.5 rounded-lg hover:bg-[#7C3AED]/[0.08] text-[#1E1B4B]/45 hover:text-[#6D28D9] cursor-pointer transition-all duration-150"
                 title="Logout"
               >
                 <LogOut className="w-3.5 h-3.5" strokeWidth={1.5} />
