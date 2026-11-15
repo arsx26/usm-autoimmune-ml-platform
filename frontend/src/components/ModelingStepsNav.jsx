@@ -1,51 +1,53 @@
 /**
- * ModelingStepsNav — horizontal workflow step indicator for Modeling pages
+ * ModelingStepsNav — horizontal tab bar for Modeling pages, styled to match the
+ * tab strip in the Data Preparation workflow (numbered badges, bottom-border
+ * active indicator).
  * Shows: Training Jobs → Registry → Comparison → Explainability
  */
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Zap, Layers, BarChart3, Eye, ChevronRight } from 'lucide-react';
+import { Zap, Layers, BarChart3, Eye } from 'lucide-react';
 
 const STEPS = [
-  { label: 'Training Jobs', path: '/training',          icon: Zap      },
-  { label: 'Registry',      path: '/models',            icon: Layers   },
-  { label: 'Comparison',    path: '/model-comparison',  icon: BarChart3 },
-  { label: 'Explainability',path: '/explainability',    icon: Eye      },
+  { label: 'Training Jobs', path: '/training',         icon: Zap      },
+  { label: 'Registry',      path: '/models',           icon: Layers   },
+  { label: 'Comparison',    path: '/model-comparison', icon: BarChart3 },
+  { label: 'Explainability',path: '/explainability',   icon: Eye      },
 ];
 
 export default function ModelingStepsNav() {
-  const navigate   = useNavigate();
+  const navigate = useNavigate();
   const { pathname } = useLocation();
 
-  const currentIdx = STEPS.findIndex(s => pathname.startsWith(s.path));
-
   return (
-    <div className="flex items-center gap-1 px-6 pt-4 pb-0 flex-wrap">
-      {STEPS.map((step, idx) => {
-        const Icon      = step.icon;
-        const isCurrent = idx === currentIdx;
-        const isDone    = idx < currentIdx;
+    <div className="bg-white/60 backdrop-blur-sm px-6 pt-2">
+      <div className="flex items-center gap-2 border-b border-white/40">
+        {STEPS.map((step, idx) => {
+          const Icon = step.icon;
+          const isActive = pathname.startsWith(step.path);
 
-        return (
-          <div key={step.path} className="flex items-center gap-1">
+          return (
             <button
+              key={step.path}
               onClick={() => navigate(step.path)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-all ${
-                isCurrent
-                  ? 'bg-purple-primary text-white shadow-sm'
-                  : isDone
-                  ? 'bg-purple-100 text-purple-700 hover:bg-purple-200'
-                  : 'bg-gray-100 text-gray-400 hover:bg-gray-200 hover:text-gray-600'
+              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                isActive
+                  ? 'border-purple-primary text-purple-primary'
+                  : 'border-transparent text-gray-muted hover:text-black-text'
               }`}
             >
-              <Icon className="w-3 h-3" />
-              {step.label}
+              <div className="flex items-center gap-2">
+                <span className={`text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold transition-all ${
+                  isActive ? 'bg-purple-primary text-white' : 'bg-gray-200 text-gray-700'
+                }`}>
+                  {idx + 1}
+                </span>
+                <Icon className="w-4 h-4" />
+                {step.label}
+              </div>
             </button>
-            {idx < STEPS.length - 1 && (
-              <ChevronRight className="w-3.5 h-3.5 text-gray-300 flex-shrink-0" />
-            )}
-          </div>
-        );
-      })}
+          );
+        })}
+      </div>
     </div>
   );
 }
