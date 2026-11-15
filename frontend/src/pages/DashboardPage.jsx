@@ -9,7 +9,7 @@ import PageHeader from '../components/PageHeader';
 import MissionControlModal from '../components/MissionControlModal';
 
 // Phase 3 Dashboard Components
-import { DatasetStatusCard, DataQualityCard, GPUStatusCard, TrainedModelsCard } from '../components/dashboard/StatusCards';
+import { DatasetStatusCard, DataQualityCard, BestModelCard, TrainedModelsCard } from '../components/dashboard/StatusCards';
 import { DataQualityOverviewPanel } from '../components/dashboard/DataQualityOverviewPanel';
 import { ModelPerformancePanel } from '../components/dashboard/ModelPerformancePanel';
 import { FeatureImportancePanel } from '../components/dashboard/FeatureImportancePanel';
@@ -40,9 +40,6 @@ export default function DashboardPage() {
     totalRecords: 0,
     modelsDeployed: 0,
     trainingJobs: 0,
-    gpuUsagePercent: 0,      // Dynamic GPU percentage
-    gpuMemoryUsed: 0,        // Dynamic GPU memory used (GB)
-    gpuMemoryTotal: 24,      // Dynamic GPU memory total (GB)
     experimentsRunning: 0,
     pipelinesActive: 0,
     labeledRecords: 0,
@@ -62,6 +59,7 @@ export default function DashboardPage() {
     rocAuc: 0,
     precision: 0,
     f1Score: 0,
+    bestModelName: '',
     runs: []
   });
   const [featureImportance, setFeatureImportance] = useState([]);
@@ -238,6 +236,7 @@ export default function DashboardPage() {
             rocAuc: latestJob.oof_auc || 0,
             precision: parseFloat(((latestMetrics.precision || 0) * 100).toFixed(2)),
             f1Score: parseFloat(((latestMetrics.f1_score || 0) * 100).toFixed(2)),
+            bestModelName: latestJob.model_name || latestJob.job_type?.replace('_', ' ') || 'Best model',
             runs: completedJobs.slice(0, 3).map((job, idx) => ({
               id: `#${job.id || idx + 101}`,
               model: job.model_name || job.job_type?.replace('_', ' ') || 'Model',
@@ -282,13 +281,9 @@ export default function DashboardPage() {
         }
       } catch (err) {
         console.error('Error loading feature importance:', err);
-        // Set default features if backend fails
-        setFeatureImportance([
-          { name: 'ANA Level', score: '+0.00' },
-          { name: 'Age', score: '+0.00' },
-          { name: 'ESR', score: '+0.00' },
-          { name: 'Gender', score: '+0.00' }
-        ]);
+        // Never fabricate feature importance — leave it empty so the panel shows
+        // an honest "no trained model" state instead of fake clinical features.
+        setFeatureImportance([]);
       }
       
       // ========================================
@@ -328,37 +323,6 @@ export default function DashboardPage() {
         });
       } catch (err) {
         console.error('Error calculating data quality:', err);
-      }
-      
-      // ========================================
-      // FETCH GPU USAGE DATA
-      // ========================================
-      try {
-        const systemInfoResponse = await fetch('/api/admin/system-info', {
-          headers: {
-            'Authorization': `Bearer ${localStorage.getItem('token')}`
-          }
-        });
-        
-        if (systemInfoResponse.ok) {
-          const systemInfo = await systemInfoResponse.json();
-          
-          if (systemInfo.gpu && systemInfo.gpu.gpu_available) {
-            const gpuMemUsed = systemInfo.gpu.gpu_memory_allocated_gb || 0;
-            const gpuMemTotal = systemInfo.gpu.gpu_memory_total_gb || 24;
-            const gpuUsagePct = Math.round((gpuMemUsed / gpuMemTotal) * 100);
-            
-            setStats(prev => ({
-              ...prev,
-              gpuUsagePercent: gpuUsagePct,
-              gpuMemoryUsed: gpuMemUsed,
-              gpuMemoryTotal: gpuMemTotal
-            }));
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching GPU info:', err);
-        // Keep default values on error
       }
       
       // ========================================
@@ -653,10 +617,10 @@ export default function DashboardPage() {
             />
           </motion.div>
           <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
-            <GPUStatusCard 
-              percentage={stats.gpuUsagePercent}
-              used={stats.gpuMemoryUsed.toFixed(1)}
-              total={stats.gpuMemoryTotal.toFixed(0)}
+            <BestModelCard
+              auc={modelPerformance.rocAuc}
+              modelName={modelPerformance.bestModelName}
+              accuracy={modelPerformance.accuracy}
             />
           </motion.div>
           <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>

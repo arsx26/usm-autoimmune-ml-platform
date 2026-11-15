@@ -1,16 +1,5 @@
 import { motion } from 'framer-motion';
-
-// Fallback mock data shown when API returns no features
-const MOCK_FEATURES = [
-  { name: 'ANA Level',        value: 87 },
-  { name: 'Anti-dsDNA',       value: 74 },
-  { name: 'ESR',              value: 61 },
-  { name: 'Age',              value: 53 },
-  { name: 'C3 Complement',    value: 44 },
-  { name: 'CRP',              value: 38 },
-  { name: 'Gender',           value: 27 },
-  { name: 'Disease Duration', value: 19 },
-];
+import { BarChart3 } from 'lucide-react';
 
 // Dark purple → magenta progression
 const BAR_COLORS = [
@@ -36,11 +25,12 @@ function timeAgo(isoString) {
 }
 
 export function FeatureImportancePanel({ features, meta = null, compact = false, className = '', onViewAll }) {
-  // Use API data if available, otherwise fall back to mock (e.g. no trained model yet)
+  // Only ever render real API data. If there's none (no trained model / fetch
+  // failed), show an honest empty state — never fabricated feature bars.
   const isLive = features && features.length > 0;
   const rawData = isLive
     ? features.map(f => ({ name: f.name, value: Math.round(Math.abs(parseFloat(f.score)) * 100) }))
-    : MOCK_FEATURES;
+    : [];
 
   // Sort descending, cap at 8 items
   const chartData = [...rawData].sort((a, b) => b.value - a.value).slice(0, 8);
@@ -80,7 +70,14 @@ export function FeatureImportancePanel({ features, meta = null, compact = false,
 
       {/* Custom horizontal bar list — spreads to fill card */}
       <div className={`${compact ? 'flex-1 flex flex-col justify-between' : 'space-y-2.5'} pr-1`}>
-        {chartData.map((item, index) => {
+        {!isLive && (
+          <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4">
+            <BarChart3 className="w-8 h-8 text-slate-300 mb-3" />
+            <p className="text-sm font-semibold text-slate-500">No trained model yet</p>
+            <p className="text-xs text-slate-400 mt-1">Train a model to see which biomarkers drive its predictions.</p>
+          </div>
+        )}
+        {isLive && chartData.map((item, index) => {
           const color = BAR_COLORS[index % BAR_COLORS.length];
           const pct = Math.round((item.value / maxVal) * 100);
           return (

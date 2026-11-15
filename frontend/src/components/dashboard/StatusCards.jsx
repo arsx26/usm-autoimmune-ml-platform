@@ -154,6 +154,36 @@ export function GPUStatusCard({ percentage, used, total }) {
   );
 }
 
+// Best Model clinical-performance card (replaces the GPU card).
+// Shows the top trained model's discrimination (AUC) + a secondary metric.
+export function BestModelCard({ auc, modelName, accuracy }) {
+  const hasModel = auc != null && Number(auc) > 0;
+  const aucText = hasModel ? Number(auc).toFixed(3) : '—';
+  const subtitle = hasModel
+    ? `${modelName || 'Best model'}${accuracy ? ` · ${Number(accuracy).toFixed(0)}% acc` : ''}`
+    : 'No model trained yet';
+
+  return (
+    <div
+      className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
+      style={{
+        background: 'linear-gradient(135deg, #FFF5FC 0%, #FAE8F7 60%, #F5DDF4 100%)',
+        border: '1px solid rgba(216,27,96,0.10)',
+        boxShadow: '0 4px 16px rgba(194,24,91,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
+      }}
+    >
+      <div className="flex items-center justify-start mb-3">
+        <span className="text-xs text-[#4a5568] uppercase tracking-wider font-semibold">Best Model · AUC</span>
+      </div>
+
+      <div className="mb-2">
+        <div className="text-5xl font-bold text-[#0A0118] mb-2 leading-none">{aucText}</div>
+        <div className="text-sm text-[#4a5568] truncate" title={subtitle}>{subtitle}</div>
+      </div>
+    </div>
+  );
+}
+
 // New Trained Models Card
 export function TrainedModelsCard({ count, training }) {
   return (
