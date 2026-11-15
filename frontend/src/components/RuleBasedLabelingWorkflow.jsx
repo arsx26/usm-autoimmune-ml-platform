@@ -1,6 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
 import {
-  Tag,
   Sparkles,
   AlertCircle,
   CheckCircle,
@@ -20,7 +19,9 @@ import {
   Search,
   ChevronDown,
   Activity,
-  FlaskConical
+  FlaskConical,
+  Wand2,
+  ChevronUp
 } from 'lucide-react';
 import { labelingAPI, mlAPI } from '../services/api';
 
@@ -53,6 +54,11 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
   const [colSearch, setColSearch] = useState('');
   const [showColDropdown, setShowColDropdown] = useState(false);
   const colRef = useRef(null);
+
+  // Declutter toggles
+  const [showHowItWorks, setShowHowItWorks] = useState(false);
+  const [showPresetTemplates, setShowPresetTemplates] = useState(false);
+  const [suggesting, setSuggesting] = useState(false);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -289,6 +295,56 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
     }
   };
 
+  // Suggests Low/Medium/High thresholds from the actual distribution of the selected
+  // source column, instead of relying on disease-specific presets — works for any
+  // numeric column, not just SLEDAI/CRP.
+  const getValueByPath = (obj, path) =>
+    path.split('.').reduce((acc, key) => (acc && typeof acc === 'object' ? acc[key] : undefined), obj);
+
+  const suggestRulesFromData = async () => {
+    if (!sourceColumn) {
+      alert('Select a source column first.');
+      return;
+    }
+    setSuggesting(true);
+    try {
+      const response = await labelingAPI.getUnlabeledRecords(null, batchId, 200, 0, 'labels_disease_classification');
+      const records = response.unlabeled_records || [];
+      const values = records
+        .map(r => getValueByPath(r.data || {}, sourceColumn))
+        .map(v => (typeof v === 'string' ? parseFloat(v) : v))
+        .filter(v => typeof v === 'number' && !isNaN(v));
+
+      if (values.length < 6) {
+        alert(`Not enough numeric data in "${displayColName(sourceColumn)}" to suggest thresholds.`);
+        return;
+      }
+
+      const sorted = [...values].sort((a, b) => a - b);
+      const quantile = (p) => {
+        const idx = (sorted.length - 1) * p;
+        const lo = Math.floor(idx), hi = Math.ceil(idx);
+        return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (idx - lo);
+      };
+      const round = (n) => Math.round(n * 100) / 100;
+      const low = round(quantile(1 / 3));
+      const high = round(quantile(2 / 3));
+      const colLabel = displayColName(sourceColumn);
+
+      setRules([
+        { condition: `< ${low}`, label: 'Low', description: `Bottom third of ${colLabel} in this dataset` },
+        { condition: `>= ${low} and <= ${high}`, label: 'Medium', description: `Middle third of ${colLabel} in this dataset` },
+        { condition: `> ${high}`, label: 'High', description: `Top third of ${colLabel} in this dataset` }
+      ]);
+      setTargetColumn(`labels_${colLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_level`);
+    } catch (error) {
+      console.error('[RuleBasedLabeling] Failed to suggest rules from data:', error);
+      alert('Could not suggest thresholds: ' + (error.response?.data?.detail || error.message));
+    } finally {
+      setSuggesting(false);
+    }
+  };
+
   // Guard clause: if no batchId, show message
   if (!batchId) {
     return (
@@ -311,7 +367,16 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
                 <Sparkles className="w-6 h-6 text-white" />
               </div>
               <div>
-                <h2 className="font-syne text-2xl font-bold text-black-text">Rule-Based Labeling</h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="font-syne text-2xl font-bold text-black-text">Rule-Based Labeling</h2>
+                  <div className="relative group">
+                    <HelpCircle className="w-4 h-4 text-gray-400 hover:text-purple-primary cursor-help transition-colors" />
+                    <div className="absolute left-0 top-6 w-72 p-3 bg-gray-900 text-white text-xs rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
+                      Labelling assigns a <strong>target outcome</strong> (e.g. Low/Medium/High) to each record. The ML model uses these as the "answer key" during training — without labels, it can't learn to predict anything.
+                      <div className="absolute -top-1 left-4 w-2 h-2 bg-gray-900 transform rotate-45"></div>
+                    </div>
+                  </div>
+                </div>
                 <p className="text-sm text-gray-600">Define flexible rules to automatically label your dataset</p>
               </div>
             </div>
@@ -324,110 +389,221 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
           </button>
         </div>
 
-        {/* Info Banner */}
-        <div className="mt-4 bg-blue-50 border border-blue-200 rounded-xl p-4 flex items-start gap-3">
-          <HelpCircle className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <div className="flex items-center gap-2 mb-1">
-              <h4 className="font-semibold text-sm text-blue-900">How Rule-Based Labelling Works</h4>
-              <span className="text-xs text-blue-500">(hover templates above for detailed explanations)</span>
-            </div>
+        {/* How it works — collapsed by default */}
+        <button
+          onClick={() => setShowHowItWorks(!showHowItWorks)}
+          className="mt-4 flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-900 transition-colors"
+        >
+          {showHowItWorks ? <ChevronUp className="w-3.5 h-3.5" /> : <HelpCircle className="w-3.5 h-3.5" />}
+          How does this work?
+        </button>
+        {showHowItWorks && (
+          <div className="mt-2 bg-blue-50 border border-blue-200 rounded-xl p-4">
             <ol className="text-xs text-blue-700 leading-relaxed space-y-1">
-              <li><strong>1. Choose a template</strong> or configure manually below</li>
-              <li><strong>2. Select source column:</strong> which existing data column drives the labels (e.g., SLEDAI score)</li>
-              <li><strong>3. Define rules:</strong> numeric conditions → label (e.g., &lt;4 = Mild)</li>
-              <li><strong>4. Run Labelling:</strong> all records get labelled automatically in seconds</li>
+              <li><strong>1. Select source column:</strong> which existing data column drives the labels (e.g., a lab value)</li>
+              <li><strong>2. Define rules:</strong> numeric conditions → label (e.g., &lt;4 = Mild), or click "Suggest rules from data" below</li>
+              <li><strong>3. Run Labelling:</strong> all records get labelled automatically in seconds</li>
             </ol>
           </div>
-        </div>
+        )}
       </div>
 
-      {/* What is labelling? Banner */}
-      <div className="bg-white/80 backdrop-blur-sm border border-purple-100 rounded-2xl p-6">
-        <div className="flex items-start gap-3">
-          <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center flex-shrink-0">
-            <Tag className="w-5 h-5 text-purple-600" />
-          </div>
-          <div className="flex-1">
-            <h3 className="font-syne text-base font-bold text-gray-900 mb-1">What is Labelling?</h3>
-            <p className="text-sm text-gray-600 leading-relaxed">
-              Labelling assigns a <strong>target outcome</strong> (e.g. Mild / Moderate / Severe) to each patient record.
-              The ML model uses these labels as the "answer key" during training — it learns to predict the same outcome for new, unseen patients.
-              Without labels, supervised machine learning cannot run.
-            </p>
-          </div>
+      {/* Statistics — shown first so the user sees progress before configuring rules */}
+      {fetchingStats ? (
+        <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-12 flex items-center justify-center">
+          <RefreshCw className="w-8 h-8 animate-spin text-purple-600 mr-3" />
+          <span className="text-gray-600">Loading statistics...</span>
         </div>
-      </div>
+      ) : labelStats && (
+        <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+          <h3 className="font-syne text-lg font-bold text-black-text mb-4 flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-purple-600" />
+            Labeling Statistics
+          </h3>
 
-      {/* Quick Preset Templates */}
+          <div className="grid grid-cols-4 gap-4 mb-4">
+            <div className="bg-white/80 rounded-xl p-4 border border-white/40">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-gray-muted uppercase">Total</span>
+                <Database className="w-4 h-4 text-purple-primary" />
+              </div>
+              <div className="font-syne text-2xl font-bold text-black-text">{labelStats.total_records || 0}</div>
+            </div>
+            <div className="bg-green-50 rounded-xl p-4 border border-green-200">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-gray-muted uppercase">Labeled</span>
+                <CheckCircle className="w-4 h-4 text-green-600" />
+              </div>
+              <div className="font-syne text-2xl font-bold text-green-600">{labelStats.labeled_records || 0}</div>
+              <div className="text-xs text-gray-muted mt-1">{(labelStats.labeling_progress || 0).toFixed(1)}%</div>
+            </div>
+            <div className="bg-amber-50 rounded-xl p-4 border border-amber-200">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-gray-muted uppercase">Unlabeled</span>
+                <AlertCircle className="w-4 h-4 text-amber-600" />
+              </div>
+              <div className="font-syne text-2xl font-bold text-amber-600">{labelStats.unlabeled_records || 0}</div>
+            </div>
+            <div className={`rounded-xl p-4 border ${
+              (labelStats.labeling_progress || 0) >= 80 ? 'bg-green-50 border-green-200' : 'bg-purple-50 border-purple-200'
+            }`}>
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-xs font-semibold text-gray-muted uppercase">Progress</span>
+                {(labelStats.labeling_progress || 0) >= 80 ? (
+                  <CheckCircle className="w-4 h-4 text-green-600" />
+                ) : (
+                  <Target className="w-4 h-4 text-purple-primary" />
+                )}
+              </div>
+              <div className={`font-syne text-2xl font-bold ${
+                (labelStats.labeling_progress || 0) >= 80 ? 'text-green-600' : 'text-purple-primary'
+              }`}>
+                {(labelStats.labeling_progress || 0).toFixed(0)}%
+              </div>
+              <div className="text-xs text-gray-muted mt-1">
+                {(labelStats.labeling_progress || 0) >= 80 ? 'Ready' : 'Target: 80%'}
+              </div>
+            </div>
+          </div>
+
+          {/* Label Distribution */}
+          {labelStats.labels && Object.keys(labelStats.labels).length > 0 && (
+            <div>
+              <h4 className="font-semibold text-sm text-gray-700 mb-3">Label Distribution</h4>
+              <div className="space-y-2">
+                {Object.entries(labelStats.labels)
+                  .sort(([, a], [, b]) => b - a)
+                  .map(([label, count]) => {
+                    const labeledRecords = labelStats.labeled_records || 1; // Avoid division by zero
+                    const percentage = ((count / labeledRecords) * 100).toFixed(1);
+                    return (
+                      <div key={label}>
+                        <div className="flex items-center justify-between text-sm mb-1">
+                          <span className="font-medium text-black-text">{label}</span>
+                          <span className="font-bold text-purple-primary">{count} ({percentage}%)</span>
+                        </div>
+                        <div className="relative h-2 bg-gray-200 rounded-full overflow-hidden">
+                          <div
+                            className="absolute inset-y-0 left-0 bg-purple-primary rounded-full transition-all"
+                            style={{ width: `${percentage}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
+          {/* Action Button */}
+          {(labelStats.labeling_progress || 0) >= 80 && (
+            <button
+              onClick={() => onComplete && onComplete(targetColumn)}
+              className="mt-6 w-full flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-green-600 to-emerald-600 text-white hover:shadow-lg transition-all text-sm font-semibold"
+            >
+              <CheckCircle className="w-4 h-4" />
+              Complete Labeling & Continue
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Suggest rules from data — works for any numeric column, not tied to one disease */}
       <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
-        <div className="flex items-center gap-2 mb-5">
-          <Lightbulb className="w-5 h-5 text-amber-600" />
-          <h3 className="font-syne text-lg font-bold text-black-text">Labelling Strategy Templates</h3>
-          <span className="text-xs text-gray-400 ml-1">— pick one to pre-fill the rules below</span>
+        <div className="flex items-center justify-between gap-4 flex-wrap">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-purple-100 flex items-center justify-center flex-shrink-0">
+              <Wand2 className="w-5 h-5 text-purple-600" />
+            </div>
+            <div>
+              <h3 className="font-syne text-base font-bold text-gray-900">Suggest Rules From This Data</h3>
+              <p className="text-xs text-gray-500 mt-0.5">
+                Computes Low / Medium / High thresholds from the actual distribution of your selected source column — works for any numeric column.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={suggestRulesFromData}
+            disabled={suggesting || !sourceColumn}
+            className="flex-shrink-0 flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-purple-600 to-blue-600 text-white hover:shadow-lg transition-all text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {suggesting ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+            Suggest Rules
+          </button>
         </div>
-        <div className="grid grid-cols-3 gap-4">
-          {/* Disease Severity */}
-          <div className="relative group">
-            <button
-              onClick={() => loadPreset('severity_sledai')}
-              className="w-full p-5 rounded-xl border-2 border-purple-200 hover:border-purple-400 hover:bg-purple-50 transition-all text-left"
-            >
-              <div className="w-11 h-11 rounded-xl bg-purple-100 flex items-center justify-center mb-3">
-                <Target className="w-6 h-6 text-purple-600" />
-              </div>
-              <div className="font-semibold text-sm text-gray-900">SLEDAI Severity Grading</div>
-              <div className="text-xs text-gray-500 mt-1">Labels: Mild · Moderate · Severe</div>
-            </button>
-            {/* Tooltip */}
-            <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
-              <p className="font-semibold text-purple-300 mb-1">Disease Severity</p>
-              <p className="leading-relaxed text-gray-200">Classifies how <strong className="text-white">serious</strong> the patient's disease is right now based on SLEDAI score. Used when you want the model to predict the overall burden of disease — helpful for triaging treatment intensity.</p>
-              <p className="mt-2 text-gray-400">SLEDAI &lt;4 = Mild · 4-12 = Moderate · &gt;12 = Severe</p>
-              <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
-            </div>
-          </div>
 
-          {/* Disease Activity */}
-          <div className="relative group">
-            <button
-              onClick={() => loadPreset('activity_status')}
-              className="w-full p-5 rounded-xl border-2 border-blue-200 hover:border-blue-400 hover:bg-blue-50 transition-all text-left"
-            >
-              <div className="w-11 h-11 rounded-xl bg-blue-100 flex items-center justify-center mb-3">
-                <Activity className="w-6 h-6 text-blue-600" />
+        <button
+          onClick={() => setShowPresetTemplates(!showPresetTemplates)}
+          className="mt-4 flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-gray-700 transition-colors"
+        >
+          {showPresetTemplates ? <ChevronUp className="w-3.5 h-3.5" /> : <Lightbulb className="w-3.5 h-3.5" />}
+          SLEDAI-specific templates (optional)
+        </button>
+        {showPresetTemplates && (
+          <div className="grid grid-cols-3 gap-4 mt-3">
+            {/* Disease Severity */}
+            <div className="relative group">
+              <button
+                onClick={() => loadPreset('severity_sledai')}
+                className="w-full p-5 rounded-xl border-2 border-purple-200 hover:border-purple-400 hover:bg-purple-50 transition-all text-left"
+              >
+                <div className="w-11 h-11 rounded-xl bg-purple-100 flex items-center justify-center mb-3">
+                  <Target className="w-6 h-6 text-purple-600" />
+                </div>
+                <div className="font-semibold text-sm text-gray-900">SLEDAI Severity Grading</div>
+                <div className="text-xs text-gray-500 mt-1">Labels: Mild · Moderate · Severe</div>
+              </button>
+              {/* Tooltip */}
+              <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
+                <p className="font-semibold text-purple-300 mb-1">Disease Severity</p>
+                <p className="leading-relaxed text-gray-200">Classifies how <strong className="text-white">serious</strong> the patient's disease is right now based on SLEDAI score. Used when you want the model to predict the overall burden of disease — helpful for triaging treatment intensity.</p>
+                <p className="mt-2 text-gray-400">SLEDAI &lt;4 = Mild · 4-12 = Moderate · &gt;12 = Severe</p>
+                <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
               </div>
-              <div className="font-semibold text-sm text-gray-900">Disease Activity Status</div>
-              <div className="text-xs text-gray-500 mt-1">Labels: Remission · Active · Flare</div>
-            </button>
-            <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
-              <p className="font-semibold text-blue-300 mb-1">Disease Activity</p>
-              <p className="leading-relaxed text-gray-200">Tracks <strong className="text-white">whether the disease is currently active</strong>. Remission means the disease is controlled; a Flare means a sudden worsening. This is used to predict whether a patient is about to flare or remains stable.</p>
-              <p className="mt-2 text-gray-400">SLEDAI 0 = Remission · 1-10 = Active · &gt;10 = Flare</p>
-              <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
             </div>
-          </div>
 
-          {/* Inflammation Level */}
-          <div className="relative group">
-            <button
-              onClick={() => loadPreset('crp_inflammation')}
-              className="w-full p-5 rounded-xl border-2 border-amber-200 hover:border-amber-400 hover:bg-amber-50 transition-all text-left"
-            >
-              <div className="w-11 h-11 rounded-xl bg-amber-100 flex items-center justify-center mb-3">
-                <FlaskConical className="w-6 h-6 text-amber-600" />
+            {/* Disease Activity */}
+            <div className="relative group">
+              <button
+                onClick={() => loadPreset('activity_status')}
+                className="w-full p-5 rounded-xl border-2 border-blue-200 hover:border-blue-400 hover:bg-blue-50 transition-all text-left"
+              >
+                <div className="w-11 h-11 rounded-xl bg-blue-100 flex items-center justify-center mb-3">
+                  <Activity className="w-6 h-6 text-blue-600" />
+                </div>
+                <div className="font-semibold text-sm text-gray-900">Disease Activity Status</div>
+                <div className="text-xs text-gray-500 mt-1">Labels: Remission · Active · Flare</div>
+              </button>
+              <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
+                <p className="font-semibold text-blue-300 mb-1">Disease Activity</p>
+                <p className="leading-relaxed text-gray-200">Tracks <strong className="text-white">whether the disease is currently active</strong>. Remission means the disease is controlled; a Flare means a sudden worsening. This is used to predict whether a patient is about to flare or remains stable.</p>
+                <p className="mt-2 text-gray-400">SLEDAI 0 = Remission · 1-10 = Active · &gt;10 = Flare</p>
+                <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
               </div>
-              <div className="font-semibold text-sm text-gray-900">Inflammation Level (CRP)</div>
-              <div className="text-xs text-gray-500 mt-1">Labels: Normal · Elevated · High</div>
-            </button>
-            <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
-              <p className="font-semibold text-amber-300 mb-1">Inflammation Level</p>
-              <p className="leading-relaxed text-gray-200">Measures <strong className="text-white">how much systemic inflammation</strong> is present using CRP (C-Reactive Protein), a key biomarker. Useful when your dataset focuses on lab-marker driven prediction rather than clinical scores.</p>
-              <p className="mt-2 text-gray-400">CRP ≤10 = Normal · 10-50 = Elevated · &gt;50 = High</p>
-              <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
+            </div>
+
+            {/* Inflammation Level */}
+            <div className="relative group">
+              <button
+                onClick={() => loadPreset('crp_inflammation')}
+                className="w-full p-5 rounded-xl border-2 border-amber-200 hover:border-amber-400 hover:bg-amber-50 transition-all text-left"
+              >
+                <div className="w-11 h-11 rounded-xl bg-amber-100 flex items-center justify-center mb-3">
+                  <FlaskConical className="w-6 h-6 text-amber-600" />
+                </div>
+                <div className="font-semibold text-sm text-gray-900">Inflammation Level (CRP)</div>
+                <div className="text-xs text-gray-500 mt-1">Labels: Normal · Elevated · High</div>
+              </button>
+              <div className="absolute left-0 bottom-full mb-2 w-72 p-3.5 bg-gray-900 text-white text-xs rounded-xl shadow-2xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50 pointer-events-none">
+                <p className="font-semibold text-amber-300 mb-1">Inflammation Level</p>
+                <p className="leading-relaxed text-gray-200">Measures <strong className="text-white">how much systemic inflammation</strong> is present using CRP (C-Reactive Protein), a key biomarker. Useful when your dataset focuses on lab-marker driven prediction rather than clinical scores.</p>
+                <p className="mt-2 text-gray-400">CRP ≤10 = Normal · 10-50 = Elevated · &gt;50 = High</p>
+                <div className="absolute left-5 top-full w-2.5 h-2.5 bg-gray-900 rotate-45 -mt-1.5"></div>
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Rule Configuration */}
@@ -435,6 +611,15 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
         <h3 className="font-syne text-lg font-bold text-black-text mb-4 flex items-center gap-2">
           <Settings className="w-5 h-5 text-purple-600" />
           Configure Labeling Rules
+          <div className="relative group">
+            <HelpCircle className="w-4 h-4 text-gray-400 hover:text-purple-primary cursor-help transition-colors" />
+            <div className="absolute left-0 top-6 w-80 p-3 bg-gray-900 text-white text-xs rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
+              <strong>Supported operators:</strong> &lt; &gt; &lt;= &gt;= == !=
+              <br /><strong>Logical:</strong> and, or
+              <br /><strong>Examples:</strong> "&lt; 4", "&gt;= 4 and &lt;= 12", "== 'Positive'", "!= 0"
+              <div className="absolute -top-1 left-4 w-2 h-2 bg-gray-900 transform rotate-45"></div>
+            </div>
+          </div>
         </h3>
 
         {/* Source & Target Columns */}
@@ -568,18 +753,6 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
           ))}
         </div>
 
-        {/* Operator Reference */}
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-3 mb-4">
-          <div className="flex items-start gap-2">
-            <HelpCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
-            <div className="text-xs text-blue-700">
-              <strong>Supported operators:</strong> &lt; &gt; &lt;= &gt;= == != 
-              <strong className="ml-2">Logical:</strong> and, or
-              <strong className="ml-2">Examples:</strong> "&lt; 4", "&gt;= 4 and &lt;= 12", "== 'Positive'", "!= 0"
-            </div>
-          </div>
-        </div>
-
         {/* Options */}
         <div className="flex items-center gap-2 mb-4">
           <input
@@ -624,107 +797,6 @@ export default function RuleBasedLabelingWorkflow({ batchId, targetColumn: propT
           )}
         </div>
       </div>
-
-      {/* Statistics */}
-      {fetchingStats ? (
-        <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-12 flex items-center justify-center">
-          <RefreshCw className="w-8 h-8 animate-spin text-purple-600 mr-3" />
-          <span className="text-gray-600">Loading statistics...</span>
-        </div>
-      ) : labelStats && (
-        <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
-          <h3 className="font-syne text-lg font-bold text-black-text mb-4 flex items-center gap-2">
-            <BarChart3 className="w-5 h-5 text-purple-600" />
-            Labeling Statistics
-          </h3>
-
-          <div className="grid grid-cols-4 gap-4 mb-4">
-            <div className="bg-white/80 rounded-xl p-4 border border-white/40">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-gray-muted uppercase">Total</span>
-                <Database className="w-4 h-4 text-purple-primary" />
-              </div>
-              <div className="font-syne text-2xl font-bold text-black-text">{labelStats.total_records || 0}</div>
-            </div>
-            <div className="bg-green-50 rounded-xl p-4 border border-green-200">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-gray-muted uppercase">Labeled</span>
-                <CheckCircle className="w-4 h-4 text-green-600" />
-              </div>
-              <div className="font-syne text-2xl font-bold text-green-600">{labelStats.labeled_records || 0}</div>
-              <div className="text-xs text-gray-muted mt-1">{(labelStats.labeling_progress || 0).toFixed(1)}%</div>
-            </div>
-            <div className="bg-amber-50 rounded-xl p-4 border border-amber-200">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-gray-muted uppercase">Unlabeled</span>
-                <AlertCircle className="w-4 h-4 text-amber-600" />
-              </div>
-              <div className="font-syne text-2xl font-bold text-amber-600">{labelStats.unlabeled_records || 0}</div>
-            </div>
-            <div className={`rounded-xl p-4 border ${
-              (labelStats.labeling_progress || 0) >= 80 ? 'bg-green-50 border-green-200' : 'bg-purple-50 border-purple-200'
-            }`}>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-gray-muted uppercase">Progress</span>
-                {(labelStats.labeling_progress || 0) >= 80 ? (
-                  <CheckCircle className="w-4 h-4 text-green-600" />
-                ) : (
-                  <Target className="w-4 h-4 text-purple-primary" />
-                )}
-              </div>
-              <div className={`font-syne text-2xl font-bold ${
-                (labelStats.labeling_progress || 0) >= 80 ? 'text-green-600' : 'text-purple-primary'
-              }`}>
-                {(labelStats.labeling_progress || 0).toFixed(0)}%
-              </div>
-              <div className="text-xs text-gray-muted mt-1">
-                {(labelStats.labeling_progress || 0) >= 80 ? 'Ready' : 'Target: 80%'}
-              </div>
-            </div>
-          </div>
-
-          {/* Label Distribution */}
-          {labelStats.labels && Object.keys(labelStats.labels).length > 0 && (
-            <div>
-              <h4 className="font-semibold text-sm text-gray-700 mb-3">Label Distribution</h4>
-              <div className="space-y-2">
-                {Object.entries(labelStats.labels)
-                  .sort(([, a], [, b]) => b - a)
-                  .map(([label, count]) => {
-                    const labeledRecords = labelStats.labeled_records || 1; // Avoid division by zero
-                    const percentage = ((count / labeledRecords) * 100).toFixed(1);
-                    return (
-                      <div key={label}>
-                        <div className="flex items-center justify-between text-sm mb-1">
-                          <span className="font-medium text-black-text">{label}</span>
-                          <span className="font-bold text-purple-primary">{count} ({percentage}%)</span>
-                        </div>
-                        <div className="relative h-2 bg-gray-200 rounded-full overflow-hidden">
-                          <div
-                            className="absolute inset-y-0 left-0 bg-purple-primary rounded-full transition-all"
-                            style={{ width: `${percentage}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-            </div>
-          )}
-
-          {/* Action Button */}
-          {(labelStats.labeling_progress || 0) >= 80 && (
-            <button
-              onClick={onComplete}
-              className="mt-6 w-full flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-green-600 to-emerald-600 text-white hover:shadow-lg transition-all text-sm font-semibold"
-            >
-              <CheckCircle className="w-4 h-4" />
-              Complete Labeling & Continue
-              <ArrowRight className="w-4 h-4" />
-            </button>
-          )}
-        </div>
-      )}
 
       {/* Results Detail */}
       {labelingResults && (

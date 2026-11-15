@@ -237,8 +237,9 @@ export default function DataPreparationPage() {
   const [targetDistribution, setTargetDistribution] = useState(null);
   const [availableColumns, setAvailableColumns] = useState([]);
   
-  // Cross-validation configuration
-  const [useCrossValidation, setUseCrossValidation] = useState(false);
+  // Cross-validation configuration — CV runs during training regardless (used for
+  // hyperparameter tuning on top of the held-out test split below), so this is always
+  // active rather than an alternative to the test split.
   const [cvFolds, setCvFolds] = useState(5); // Default 5-fold CV
   
   // Label type selection (what to predict)
@@ -777,9 +778,10 @@ export default function DataPreparationPage() {
           state: {
             dataset_id: result.batch_id,
             target_column: labelType,
-            selected_features: selectedFeatures,
+            selected_features: finalFeatures.length > 0 ? finalFeatures : selectedFeatures,
             train_test_split: trainTestSplit,
             stratify: stratifyEnabled,
+            cv_folds: cvFolds,
             scaling_method: scalingMethod,
             feature_config: featureConfig,
             feature_engineering_config: featureEngineeringConfig,
@@ -791,14 +793,15 @@ export default function DataPreparationPage() {
         // Save to sessionStorage for TrainingJobsPage to pick up
         sessionStorage.setItem('current_batch_id', selectedBatch.id);
         sessionStorage.setItem('current_target_column', labelType);
-        
+
         navigate('/training', {
           state: {
             dataset_id: selectedBatch.id,
             target_column: labelType,
-            selected_features: selectedFeatures,
+            selected_features: finalFeatures.length > 0 ? finalFeatures : selectedFeatures,
             train_test_split: trainTestSplit,
             stratify: stratifyEnabled,
+            cv_folds: cvFolds,
             scaling_method: scalingMethod,
             feature_config: featureConfig,
             feature_engineering_config: featureEngineeringConfig,
@@ -1452,6 +1455,7 @@ export default function DataPreparationPage() {
                   </span>
                   <Zap className="w-4 h-4" />
                   Features
+                  <span className="text-[10px] text-gray-400 font-normal">(optional)</span>
                   {featureEngineeringResults && (
                     <span className="px-2 py-0.5 rounded-full bg-purple-dim text-purple-primary text-xs font-bold">
                       {featureEngineeringResults.features_created || 0} features
@@ -1476,6 +1480,7 @@ export default function DataPreparationPage() {
                   </span>
                   <Filter className="w-4 h-4" />
                   Feature Selection
+                  <span className="text-[10px] text-gray-400 font-normal">(optional)</span>
                   {finalFeatures.length > 0 && (
                     <span className="px-2 py-0.5 rounded-full bg-purple-dim text-purple-primary text-xs font-bold">
                       {finalFeatures.length} selected
@@ -1608,11 +1613,26 @@ export default function DataPreparationPage() {
                     })}
                   </div>
                 </div>
+                {selectedBatch && (
+                  <div className="flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle className="w-5 h-5 text-green-600" />
+                      <span className="text-sm font-semibold text-green-900">{selectedBatch.name} selected</span>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab('labeling')}
+                      className="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
+                    >
+                      Next: Labeling →
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
             {/* TAB 2: Smart Labeling */}
             {activeTab === 'labeling' && selectedBatch && (
+              <div className="space-y-4">
               <RuleBasedLabelingWorkflow
                 batchId={selectedBatch.id}
                 targetColumn={labelType}
@@ -1641,6 +1661,21 @@ export default function DataPreparationPage() {
                 }}
                 onBack={() => setViewMode('queue')}
               />
+              {isLabelingComplete && (
+                <div className="flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle className="w-5 h-5 text-green-600" />
+                    <span className="text-sm font-semibold text-green-900">Labeling complete!</span>
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('target')}
+                    className="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
+                  >
+                    Next: Target Selection →
+                  </button>
+                </div>
+              )}
+              </div>
             )}
 
             {/* TAB 3: Target Selection */}
@@ -1678,9 +1713,12 @@ export default function DataPreparationPage() {
 
                 {/* Auto-Selected Target (Read-Only) */}
                 <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
-                  <h3 className="font-syne text-lg font-bold text-black-text mb-4">Target Variable (Auto-Selected)</h3>
-                  <p className="text-sm text-gray-muted mb-4">
-                    This was automatically set based on the label type you selected and used in the Labeling tab.
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-xs w-5 h-5 rounded-full bg-purple-dim text-purple-primary font-bold flex items-center justify-center flex-shrink-0">1</span>
+                    <h3 className="font-syne text-lg font-bold text-black-text">What to Predict</h3>
+                  </div>
+                  <p className="text-sm text-gray-muted mb-4 ml-7">
+                    Automatically set based on the label type you chose in the Labeling tab.
                   </p>
                   
                   <div className="p-4 bg-purple-50 border-2 border-purple-300 rounded-lg">
@@ -1777,90 +1815,39 @@ export default function DataPreparationPage() {
                   ) : null}
                 </div>
                 
-                {/* Validation Strategy Configuration */}
+                {/* How We'll Evaluate It — both the held-out test split and cross-validation
+                    run together, not as alternatives: CV happens inside training regardless
+                    (hyperparameter tuning), so both are shown as always-active settings. */}
                 <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
-                  <div className="flex items-center gap-2 mb-4">
-                    <h3 className="font-syne text-lg font-bold text-black-text">Validation Strategy</h3>
+                  <div className="flex items-center gap-2 mb-1">
+                    <span className="text-xs w-5 h-5 rounded-full bg-purple-dim text-purple-primary font-bold flex items-center justify-center flex-shrink-0">2</span>
+                    <h3 className="font-syne text-lg font-bold text-black-text">How We'll Evaluate It</h3>
                     <div className="relative group">
                       <HelpCircle className="w-4 h-4 text-gray-400 hover:text-purple-primary cursor-help transition-colors" />
                       <div className="absolute left-0 top-6 w-80 p-3 bg-gray-900 text-white text-xs rounded-lg shadow-xl opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-200 z-50">
-                        <div className="font-semibold mb-2">Validation Strategy:</div>
+                        <div className="font-semibold mb-2">Both settings run together:</div>
                         <div className="space-y-2">
-                          <div><strong>Simple Split:</strong> Single train/test division matching your research framework (65%/35%).</div>
-                          <div><strong>Cross-Validation:</strong> Multiple train/test splits (k-fold) for more reliable evaluation.</div>
+                          <div><strong>Test Split:</strong> a held-out set the model never trains on, for an honest final score.</div>
+                          <div><strong>Cross-Validation:</strong> used inside training itself to tune the model reliably on a small dataset.</div>
                         </div>
                         <div className="mt-2 pt-2 border-t border-gray-700">
-                          For ~100 samples, CV provides better accuracy estimates.
+                          For ~100 samples, you need both — one holdout test alone is too noisy to trust.
                         </div>
                         <div className="absolute -top-1 left-4 w-2 h-2 bg-gray-900 transform rotate-45"></div>
                       </div>
                     </div>
                   </div>
+                  <p className="text-xs text-gray-muted mb-5 ml-7">
+                    These aren't alternatives — both are always used together for a reliable result.
+                  </p>
 
-                  {/* Strategy Selector */}
-                  <div className="mb-6">
-                    <label className="block text-sm font-medium text-gray-700 mb-3">
-                      Choose Validation Method
-                    </label>
-                    <div className="grid grid-cols-2 gap-3">
-                      {/* Simple Split Option */}
-                      <button
-                        onClick={() => setUseCrossValidation(false)}
-                        className={`p-4 border-2 rounded-lg transition-all text-left ${
-                          !useCrossValidation
-                            ? 'border-purple-primary bg-purple-50'
-                            : 'border-gray-200 bg-white hover:border-gray-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 mb-2">
-                          <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                            !useCrossValidation ? 'border-purple-primary' : 'border-gray-300'
-                          }`}>
-                            {!useCrossValidation && (
-                              <div className="w-2 h-2 rounded-full bg-purple-primary"></div>
-                            )}
-                          </div>
-                          <span className="font-semibold text-sm">Simple Split</span>
-                        </div>
-                        <p className="text-xs text-gray-600 ml-6">
-                          Single train/test division (65%/35%)
-                        </p>
-                      </button>
-
-                      {/* Cross-Validation Option */}
-                      <button
-                        onClick={() => setUseCrossValidation(true)}
-                        className={`p-4 border-2 rounded-lg transition-all text-left ${
-                          useCrossValidation
-                            ? 'border-green-600 bg-green-50'
-                            : 'border-gray-200 bg-white hover:border-gray-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 mb-2">
-                          <div className={`w-4 h-4 rounded-full border-2 flex items-center justify-center ${
-                            useCrossValidation ? 'border-green-600' : 'border-gray-300'
-                          }`}>
-                            {useCrossValidation && (
-                              <div className="w-2 h-2 rounded-full bg-green-600"></div>
-                            )}
-                          </div>
-                          <span className="font-semibold text-sm">Cross-Validation</span>
-                          <span className="px-1.5 py-0.5 bg-green-600 text-white text-[10px] font-bold rounded">RECOMMENDED</span>
-                        </div>
-                        <p className="text-xs text-gray-600 ml-6">
-                          K-fold validation for robust accuracy
-                        </p>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Simple Split Configuration */}
-                  {!useCrossValidation && (
-                    <div className="space-y-4">
-                      <div className="p-4 bg-purple-50 border border-purple-200 rounded-lg">
-                        <div className="flex items-center gap-2 mb-2">
-                          <CheckCircle className="w-5 h-5 text-purple-600" />
-                          <span className="text-sm font-semibold text-purple-900">Research Framework Alignment</span>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    {/* Held-Out Test Split */}
+                    <div className="p-4 bg-purple-50 border border-purple-200 rounded-lg space-y-4">
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <CheckCircle className="w-4 h-4 text-purple-600" />
+                          <span className="text-sm font-semibold text-purple-900">Held-Out Test Split</span>
                         </div>
                         <p className="text-xs text-purple-700">
                           Matches your study design: <strong>65% Training (n≈67), 35% Testing (n≈37)</strong>
@@ -1894,38 +1881,35 @@ export default function DataPreparationPage() {
                           </div>
                         )}
                       </div>
-                      
-                      <div className="p-3 bg-green-50 border border-green-200 rounded-lg">
-                        <label className="flex items-start gap-3 cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={stratifyEnabled}
-                            onChange={(e) => setStratifyEnabled(e.target.checked)}
-                            className="w-4 h-4 text-purple-primary rounded focus:ring-purple-primary mt-0.5"
-                          />
-                          <div className="flex-1">
-                            <span className="text-sm font-medium text-gray-900">
-                              Stratify split (Recommended)
-                            </span>
-                            <p className="text-xs text-gray-600 mt-1">
-                              Maintains class balance in both train and test sets
-                            </p>
-                          </div>
-                        </label>
-                      </div>
-                    </div>
-                  )}
 
-                  {/* Cross-Validation Configuration */}
-                  {useCrossValidation && (
-                    <div className="space-y-4">
-                      <div className="p-4 bg-green-50 border border-green-200 rounded-lg">
-                        <div className="flex items-center gap-2 mb-2">
-                          <CheckCircle className="w-5 h-5 text-green-600" />
-                          <span className="text-sm font-semibold text-green-900">Best Practice for Small Datasets</span>
+                      <label className="flex items-start gap-3 cursor-pointer pt-2 border-t border-purple-200">
+                        <input
+                          type="checkbox"
+                          checked={stratifyEnabled}
+                          onChange={(e) => setStratifyEnabled(e.target.checked)}
+                          className="w-4 h-4 text-purple-primary rounded focus:ring-purple-primary mt-0.5"
+                        />
+                        <div className="flex-1">
+                          <span className="text-sm font-medium text-gray-900">
+                            Stratify split (Recommended)
+                          </span>
+                          <p className="text-xs text-gray-600 mt-1">
+                            Maintains class balance in both train and test sets
+                          </p>
+                        </div>
+                      </label>
+                    </div>
+
+                    {/* Cross-Validation (used during training) */}
+                    <div className="p-4 bg-green-50 border border-green-200 rounded-lg space-y-4">
+                      <div>
+                        <div className="flex items-center gap-2 mb-1">
+                          <CheckCircle className="w-4 h-4 text-green-600" />
+                          <span className="text-sm font-semibold text-green-900">Cross-Validation</span>
+                          <span className="px-1.5 py-0.5 bg-green-600 text-white text-[10px] font-bold rounded">ALWAYS ON</span>
                         </div>
                         <p className="text-xs text-green-700">
-                          Cross-validation provides more reliable performance estimates by using all data for both training and testing.
+                          Runs automatically inside model training for more reliable results on a small dataset — this just controls how many folds.
                         </p>
                       </div>
 
@@ -1993,20 +1977,11 @@ export default function DataPreparationPage() {
                         </button>
                       </div>
 
-                      {/* Stratified CV Note */}
-                      <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-start gap-2">
-                        <CheckCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
-                        <p className="text-xs text-blue-700">
-                          <strong>Stratified CV enabled:</strong> Each fold maintains class balance for fair evaluation.
-                        </p>
-                      </div>
-
                       {/* Warning for too many/few folds */}
                       {targetDistribution && (() => {
-                        const totalSamples = Object.values(targetDistribution).reduce((a, b) => a + b, 0);
                         const minClassSize = Math.min(...Object.values(targetDistribution));
                         const samplesPerClass = minClassSize / cvFolds;
-                        
+
                         if (samplesPerClass < 2) {
                           return (
                             <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2">
@@ -2017,18 +1992,25 @@ export default function DataPreparationPage() {
                             </div>
                           );
                         }
-                        return null;
+                        return (
+                          <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-start gap-2">
+                            <CheckCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
+                            <p className="text-xs text-blue-700">
+                              <strong>Stratified:</strong> each fold maintains class balance for fair evaluation.
+                            </p>
+                          </div>
+                        );
                       })()}
                     </div>
-                  )}
-                  
+                  </div>
+
                   {/* Confirm and Proceed */}
                   {targetDistribution && Object.keys(targetDistribution).length > 0 && (
                     <div className="mt-6 flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
                       <div className="flex items-center gap-2">
                         <CheckCircle className="w-5 h-5 text-green-600" />
                         <span className="text-sm font-semibold text-green-900">
-                          {useCrossValidation ? `${cvFolds}-Fold CV` : `${((1 - trainTestSplit) * 100).toFixed(0)}/${(trainTestSplit * 100).toFixed(0)} Split`} configured!
+                          {((1 - trainTestSplit) * 100).toFixed(0)}/{(trainTestSplit * 100).toFixed(0)} split + {cvFolds}-fold CV configured!
                         </span>
                       </div>
                       <button
@@ -2055,6 +2037,9 @@ export default function DataPreparationPage() {
                     <h3 className="text-sm font-bold text-purple-900 mb-1">Data Preprocessing Pipeline</h3>
                     <p className="text-xs text-purple-700">
                       Transform raw data following research standards: <strong>Variable Filtration</strong> → <strong>Imputation</strong> → <strong>Winsorization</strong> → <strong>Standardization</strong>
+                    </p>
+                    <p className="text-xs text-purple-600 mt-1">
+                      Runs on your labeled, target-confirmed dataset — this step is unavailable until Labeling and Target Selection are complete.
                     </p>
                   </div>
                 </div>
@@ -2878,6 +2863,29 @@ export default function DataPreparationPage() {
                       )}
                     </div>
                   )}
+                </div>
+
+                <div className={`flex items-center justify-between p-4 rounded-lg border-2 ${
+                  isFeaturesComplete ? 'bg-green-50 border-green-200' : 'bg-gray-50 border-gray-200'
+                }`}>
+                  <div className="flex items-center gap-2">
+                    {isFeaturesComplete ? (
+                      <>
+                        <CheckCircle className="w-5 h-5 text-green-600" />
+                        <span className="text-sm font-semibold text-green-900">Feature engineering complete!</span>
+                      </>
+                    ) : (
+                      <span className="text-sm text-gray-600">This step is optional — you can skip straight to Feature Selection.</span>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => setActiveTab('feature-selection')}
+                    className={`px-4 py-2 rounded-lg transition-all text-sm font-medium ${
+                      isFeaturesComplete ? 'bg-green-600 text-white hover:bg-green-700' : 'bg-white border border-gray-300 text-gray-700 hover:border-gray-400'
+                    }`}
+                  >
+                    {isFeaturesComplete ? 'Next: Feature Selection →' : 'Skip to Feature Selection →'}
+                  </button>
                 </div>
               </div>
             )}

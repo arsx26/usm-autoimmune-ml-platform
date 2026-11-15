@@ -126,7 +126,9 @@ export default function TrainingJobsPage() {
       setConfig(prev => ({
         ...prev,
         batchId: location.state.dataset_id || prev.batchId,
-        targetColumn: location.state.target_column || prev.targetColumn
+        targetColumn: location.state.target_column || prev.targetColumn,
+        testSize: location.state.train_test_split ?? prev.testSize,
+        cvFolds: location.state.cv_folds || prev.cvFolds
       }));
       
       // Also update sessionStorage for persistence
