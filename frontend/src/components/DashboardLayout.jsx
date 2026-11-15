@@ -111,8 +111,8 @@ export default function DashboardLayout({ children }) {
           zIndex: 9999,
           cursor: sidebarExpanded ? 'default' : 'pointer',
           fontSize: '80%',
-          background: 'linear-gradient(180deg, #FFFFFF 0%, #F6F2FC 50%, #EDE4FA 100%)',
-          borderRight: '1px solid rgba(124,58,237,0.08)'
+          background: 'linear-gradient(180deg, #FFFFFF 0%, #FBFAFD 50%, #F5F2FA 100%)',
+          borderRight: '1px solid rgba(124,58,237,0.06)'
         }}
       >
         {/* Soft atmospheric glow at top */}
@@ -120,78 +120,81 @@ export default function DashboardLayout({ children }) {
           className={`absolute w-[240px] h-[180px] -top-20 -left-10 rounded-full pointer-events-none transition-opacity duration-300 ${
             sidebarExpanded ? 'opacity-100' : 'opacity-0'
           }`}
-          style={{ background: 'radial-gradient(circle, rgba(168, 85, 247, 0.12) 0%, rgba(124, 58, 237, 0.06) 40%, transparent 70%)' }}
+          style={{ background: 'radial-gradient(circle, rgba(168, 85, 247, 0.07) 0%, rgba(124, 58, 237, 0.03) 40%, transparent 70%)' }}
         />
 
         {/* Brand with Toggle */}
-        <div className="h-16 flex items-center justify-center border-b border-black/[0.06] relative z-10" style={{ paddingTop: '8px', paddingLeft: sidebarExpanded ? '12px' : '0', paddingRight: sidebarExpanded ? '12px' : '0', gap: sidebarExpanded ? '10px' : '0' }}>
-          <div
-            onClick={(e) => {
-              e.stopPropagation();
-              setSidebarExpanded(!sidebarExpanded);
-            }}
-            className="group/toggle flex-shrink-0 relative transition-all cursor-pointer"
-            title={sidebarExpanded ? 'Close sidebar' : 'Open sidebar'}
-            style={{ 
-              display: 'flex', 
-              alignItems: 'center', 
-              justifyContent: 'center',
-              width: sidebarExpanded ? 'auto' : '100%',
-              height: '48px',
-              position: 'relative'
-            }}
-          >
-            {logoFailed ? (
-              <div
-                className={sidebarExpanded ? "w-10 h-10" : "w-12 h-12"}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  color: 'white',
-                  fontSize: '24px',
-                  fontWeight: 'bold',
-                  background: 'linear-gradient(135deg,#A855F7,#7C3AED)',
-                  borderRadius: '8px'
-                }}
-              >
-                M
-              </div>
-            ) : (
-              <img
-                src={myAriaLogo}
-                alt="MyAria-i"
-                className={sidebarExpanded ? "w-10 h-10" : "w-12 h-12"}
-                style={{
-                  display: 'block',
-                  objectFit: 'contain',
-                  backgroundColor: 'transparent'
-                }}
-                onError={() => setLogoFailed(true)}
-              />
-            )}
-            
-            {/* Hover tooltip when collapsed */}
-            {!sidebarExpanded && (
-              <div className="absolute left-full ml-3 px-2.5 py-1.5 bg-gray-900 text-white text-xs rounded-lg whitespace-nowrap opacity-0 group-hover/toggle:opacity-100 transition-opacity pointer-events-none z-50">
-                Click to open sidebar
-                <div className="absolute right-full top-1/2 -translate-y-1/2 border-4 border-transparent border-r-gray-900" />
-              </div>
+        <div className="h-16 flex items-center border-b border-black/[0.06] relative z-10" style={{ paddingTop: '8px', paddingLeft: sidebarExpanded ? '10px' : '0', paddingRight: sidebarExpanded ? '10px' : '0', justifyContent: sidebarExpanded ? 'space-between' : 'center' }}>
+          <div className="flex items-center" style={{ gap: sidebarExpanded ? '8px' : '0' }}>
+            <div
+              onClick={(e) => {
+                e.stopPropagation();
+                setSidebarExpanded(!sidebarExpanded);
+              }}
+              className="group/toggle flex-shrink-0 relative transition-all cursor-pointer"
+              title={sidebarExpanded ? 'Close sidebar' : 'Open sidebar'}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: sidebarExpanded ? 'auto' : '100%',
+                height: '48px',
+                position: 'relative'
+              }}
+            >
+              {logoFailed ? (
+                <div
+                  className={sidebarExpanded ? "w-9 h-9" : "w-12 h-12"}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: 'white',
+                    fontSize: '24px',
+                    fontWeight: 'bold',
+                    background: 'linear-gradient(135deg,#A855F7,#7C3AED)',
+                    borderRadius: '8px'
+                  }}
+                >
+                  M
+                </div>
+              ) : (
+                <img
+                  src={myAriaLogo}
+                  alt="MyAria-i"
+                  className={sidebarExpanded ? "w-9 h-9" : "w-12 h-12"}
+                  style={{
+                    display: 'block',
+                    objectFit: 'contain',
+                    backgroundColor: 'transparent'
+                  }}
+                  onError={() => setLogoFailed(true)}
+                />
+              )}
+
+              {/* Hover tooltip when collapsed */}
+              {!sidebarExpanded && (
+                <div className="absolute left-full ml-3 px-2.5 py-1.5 bg-gray-900 text-white text-xs rounded-lg whitespace-nowrap opacity-0 group-hover/toggle:opacity-100 transition-opacity pointer-events-none z-50">
+                  Click to open sidebar
+                  <div className="absolute right-full top-1/2 -translate-y-1/2 border-4 border-transparent border-r-gray-900" />
+                </div>
+              )}
+            </div>
+
+            {sidebarExpanded && (
+              <span className="font-syne font-extrabold text-[15px] text-[#1E1B4B] tracking-wide whitespace-nowrap flex items-center gap-1.5">
+                MyAria-i
+                <Copyright className="w-3 h-3" />
+              </span>
             )}
           </div>
-          
-          {sidebarExpanded && (
-            <span className="font-syne font-extrabold text-[15px] text-[#1E1B4B] tracking-wide whitespace-nowrap flex items-center gap-1.5">
-              MyAria-i
-              <Copyright className="w-3 h-3" />
-            </span>
-          )}
 
           {/* Close button when expanded */}
           {sidebarExpanded && (
             <button
               onClick={() => setSidebarExpanded(false)}
-              className="p-1.5 rounded-md hover:bg-[#7C3AED]/[0.08] text-[#1E1B4B]/40 hover:text-[#1E1B4B]/80 transition-all cursor-pointer"
+              className="p-1.5 rounded-md hover:bg-[#7C3AED]/[0.08] text-[#1E1B4B]/40 hover:text-[#1E1B4B]/80 transition-all cursor-pointer flex-shrink-0"
+              style={{ marginLeft: '8px' }}
               title="Close sidebar"
             >
               <PanelLeftClose className="w-3.5 h-3.5" />
@@ -225,13 +228,13 @@ export default function DashboardLayout({ children }) {
                       }}
                       className={`w-full flex items-center gap-2.5 px-3 py-2.5 transition-all duration-250 relative group/item cursor-pointer rounded-2xl ${
                         isActive
-                          ? 'text-[#6D28D9] font-medium'
-                          : 'text-[#2A2550]/65 hover:text-[#1E1B4B] hover:bg-[#7C3AED]/[0.05]'
+                          ? 'text-[#6D28D9] font-semibold'
+                          : 'text-[#1E1B4B]/85 font-medium hover:text-[#1E1B4B] hover:bg-[#7C3AED]/[0.04]'
                       }`}
                       style={{
                         pointerEvents: 'auto',
-                        backgroundColor: isActive ? 'rgba(124,58,237,0.10)' : 'transparent',
-                        border: isActive ? '1px solid rgba(124,58,237,0.16)' : '1px solid transparent',
+                        backgroundColor: isActive ? 'rgba(124,58,237,0.08)' : 'transparent',
+                        border: isActive ? '1px solid rgba(124,58,237,0.14)' : '1px solid transparent',
                         transform: 'translateX(0)',
                         transitionProperty: 'all'
                       }}
@@ -289,7 +292,7 @@ export default function DashboardLayout({ children }) {
             <div
               className="text-[11px] text-left font-bold tracking-wide"
               style={{
-                background: 'linear-gradient(90deg, #D4AF37, #FFD700)',
+                background: 'linear-gradient(90deg, #8A6D1A, #B8860B)',
                 WebkitBackgroundClip: 'text',
                 WebkitTextFillColor: 'transparent'
               }}
@@ -299,12 +302,12 @@ export default function DashboardLayout({ children }) {
           </div>
 
           {/* Premium Glass User Profile Strip */}
-          <div 
+          <div
             className="rounded-2xl transition-all duration-300 flex items-center justify-center"
             style={{
-              background: sidebarExpanded ? 'rgba(124,58,237,0.06)' : 'transparent',
-              border: sidebarExpanded ? '1px solid rgba(124,58,237,0.14)' : '1px solid transparent',
-              boxShadow: sidebarExpanded ? 'inset 0 1px 0 rgba(255,255,255,0.7), 0 8px 24px rgba(124,58,237,0.08)' : 'none',
+              background: sidebarExpanded ? 'rgba(124,58,237,0.04)' : 'transparent',
+              border: sidebarExpanded ? '1px solid rgba(124,58,237,0.10)' : '1px solid transparent',
+              boxShadow: sidebarExpanded ? 'inset 0 1px 0 rgba(255,255,255,0.7), 0 8px 24px rgba(124,58,237,0.06)' : 'none',
               padding: sidebarExpanded ? '10px' : '8px',
               gap: sidebarExpanded ? '10px' : '0',
             }}
