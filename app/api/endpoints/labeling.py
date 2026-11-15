@@ -14,7 +14,7 @@ import logging
 import json
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.models.flexible_data import FlexibleDatasetWide, ImportPreviewStaging
 from app.services.ml_data_validator import MLDataValidator
@@ -74,7 +74,7 @@ class BatchLabelAssignment(BaseModel):
 async def assign_label_to_record(
     assignment: LabelAssignment,
     target_column: str = 'labels_disease_classification',
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -155,7 +155,7 @@ async def assign_label_to_record(
 async def bulk_assign_labels(
     assignment: BulkLabelAssignment,
     target_column: str = 'labels_disease_classification',
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -238,7 +238,7 @@ async def bulk_assign_labels(
 async def assign_label_to_batch(
     assignment: BatchLabelAssignment,
     target_column: str = 'labels_disease_classification',
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -599,7 +599,7 @@ class RuleBasedLabelRequest(BaseModel):
 @router.post("/labeling/auto-label")
 async def auto_label_records(
     request: AutoLabelRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -833,7 +833,7 @@ async def auto_label_records(
 @router.post("/labeling/rule-based-label")
 async def rule_based_label_records(
     request: RuleBasedLabelRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """

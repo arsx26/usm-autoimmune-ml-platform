@@ -12,7 +12,7 @@ import pandas as pd
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.services.file_parser import FileParser
 from app.services.column_mapper import ColumnMapper
@@ -31,7 +31,7 @@ async def preview_data_file(
     disease_name: str = Form(...),
     disease_code: Optional[str] = Form(None),
     dataset_type: str = Form(...),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -163,7 +163,7 @@ async def preview_data_file(
 @router.post("/import-from-preview")
 async def import_from_preview(
     edited_data: Dict[str, Any],
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -293,7 +293,7 @@ async def get_problematic_rows(
 async def clean_selected_rows(
     session_id: str,
     config: dict,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -338,7 +338,7 @@ async def preprocess_missing_values(
     method: str = 'mean',
     threshold: float = 0.5,
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -380,7 +380,7 @@ async def preprocess_missing_values(
 async def preprocess_remove_duplicates(
     session_id: str,
     keep_first: bool = True,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -416,7 +416,7 @@ async def preprocess_handle_outliers(
     method: str = 'iqr',
     threshold: float = 1.5,
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -455,7 +455,7 @@ async def preprocess_aggregate_patients(
     session_id: str,
     patient_id_column: str = 'patient_id',
     strategy: str = 'latest',
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -501,7 +501,7 @@ async def preprocess_normalize_data(
     session_id: str,
     method: str = 'standard',
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -575,7 +575,7 @@ async def save_preprocessed_to_wide_table(
     session_id: str,
     dataset_type: str,
     dataset_source: Optional[str] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """

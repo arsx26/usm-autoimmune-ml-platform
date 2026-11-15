@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import myAriaLogo from '../assets/myaria-logo.png';
 import { Mail, ArrowRight, ArrowLeft, Check, Copyright } from 'lucide-react';
+import { authAPI } from '../services/api';
 
 export default function ForgotPasswordPage() {
   const navigate = useNavigate();
@@ -16,12 +17,7 @@ export default function ForgotPasswordPage() {
     setLoading(true);
 
     try {
-      // TODO: Implement forgot password API call
-      // await authAPI.forgotPassword(email);
-      
-      // Simulate API call
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
+      await authAPI.forgotPassword(email);
       setSubmitted(true);
     } catch (err) {
       setError(err.response?.data?.detail || 'Failed to send reset email. Please try again.');

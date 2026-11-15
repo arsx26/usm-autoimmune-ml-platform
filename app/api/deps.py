@@ -44,7 +44,12 @@ async def get_current_user(
         token_version: int = payload.get("token_version")
         jti: str = payload.get("jti")  # JWT ID for blacklist checking
         
-        if username is None:
+        # Only access tokens may authenticate API calls. Refresh and
+        # password-reset tokens must never be accepted as bearer tokens.
+        if payload.get("type") != "access":
+            raise credentials_exception
+
+        if username is None or token_version is None:
             raise credentials_exception
     except JWTError:
         raise credentials_exception
@@ -64,7 +69,7 @@ async def get_current_user(
         raise credentials_exception
     
     # Validate token version (allows invalidating all tokens for a user)
-    if token_version is not None and token_version != user.token_version:
+    if token_version != user.token_version:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token has been invalidated. Please login again.",

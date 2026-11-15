@@ -11,8 +11,9 @@ services:
   fastapi:
     container_name: usm-autoimmune-backend-prod
     restart: unless-stopped
-    ports:
-      - "8000:8000"  # Internal port for nginx to access
+    # nginx reaches the API over usm-network; expose on loopback only (local health checks)
+    ports: !override
+      - "127.0.0.1:8000:8000"
     volumes:
       # Production: no bind mounts for code, keep data only
       - ./data:/data
@@ -62,15 +63,20 @@ services:
   # === PostgreSQL - Production Configuration ===
   postgres:
     restart: unless-stopped
-    ports:
-      - "5432:5432"  # Keep accessible but not on TAILSCALE_IP
+    # No host port: reachable only from other containers on usm-network.
+    # (!reset also drops the base file's ${TAILSCALE_IP}:5435 binding, which
+    # becomes an all-interfaces bind when TAILSCALE_IP is unset in prod.)
+    ports: !reset []
 
   # === MinIO - Production Configuration ===
   minio:
     restart: unless-stopped
-    ports:
-      - "9000:9000"
-      - "9001:9001"
+    # No host ports: API and console are internal only. Use an SSH tunnel for the console.
+    ports: !reset []
+
+  # pgAdmin is a dev tool - no host exposure in production
+  pgadmin:
+    ports: !reset []
 
 networks:
   usm-network:

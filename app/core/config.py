@@ -26,6 +26,20 @@ class Settings(BaseSettings):
     
     # CORS
     TAILSCALE_IP: str = os.getenv("TAILSCALE_IP", "100.106.132.15")
+
+    # Password Reset
+    RESET_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("RESET_TOKEN_EXPIRE_MINUTES", "60"))
+    # Base URL of the frontend, used to build the reset link in emails
+    FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://100.122.108.118:8080")
+
+    # Email / SMTP (used for password reset). If SMTP_USER/SMTP_PASSWORD are blank,
+    # the email service falls back to logging the reset link instead of sending mail.
+    SMTP_HOST: str = os.getenv("SMTP_HOST", "smtp.gmail.com")
+    SMTP_PORT: int = int(os.getenv("SMTP_PORT", "587"))
+    SMTP_USER: str = os.getenv("SMTP_USER", "")
+    SMTP_PASSWORD: str = os.getenv("SMTP_PASSWORD", "")
+    SMTP_FROM: str = os.getenv("SMTP_FROM", os.getenv("SMTP_USER", ""))
+    SMTP_FROM_NAME: str = os.getenv("SMTP_FROM_NAME", "MyAria-i Research Platform")
     
     # File Upload
     MAX_UPLOAD_SIZE_MB: int = int(os.getenv("MAX_UPLOAD_SIZE_MB", "500"))
@@ -56,3 +70,13 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+# Refuse to start with a missing/weak signing secret (anyone could forge admin JWTs).
+# Set ALLOW_INSECURE_DEFAULTS=true for local throwaway dev only.
+_INSECURE_JWT = {"change-this-secret-key", "secret", "changeme", ""}
+if os.getenv("ALLOW_INSECURE_DEFAULTS", "false").lower() != "true":
+    if settings.JWT_SECRET_KEY in _INSECURE_JWT or len(settings.JWT_SECRET_KEY) < 32:
+        raise RuntimeError(
+            "JWT_SECRET_KEY is unset, a known default, or shorter than 32 chars. "
+            "Set a strong value in .env (e.g. `openssl rand -hex 32`)."
+        )

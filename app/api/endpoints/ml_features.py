@@ -10,7 +10,7 @@ import pandas as pd
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.schemas.feature_engineering import (
     FeatureEngineeringRequest,
@@ -28,7 +28,7 @@ router = APIRouter()
 @router.post("/engineer-features", response_model=FeatureEngineeringResponse)
 async def engineer_features(
     request: FeatureEngineeringRequest,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -410,7 +410,7 @@ async def detect_correlated_features(
     import_batch_id: str,
     threshold: float = 0.85,
     target_column: str = "labels_disease_classification",
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db),
 ):
     """
@@ -503,7 +503,7 @@ async def run_lasso_feature_selection(
     alpha: float = 0.00001,
     target_column: str = "labels_disease_classification",
     max_iter: int = 2000,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db),
 ):
     """

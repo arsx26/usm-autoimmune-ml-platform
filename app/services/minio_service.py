@@ -4,6 +4,7 @@ Handles model persistence, versioning, and retrieval
 """
 import io
 import joblib
+from app.core.artifact_security import sign, signed_joblib_dump, signed_joblib_loads
 import json
 import re
 from datetime import datetime
@@ -178,8 +179,8 @@ class MinIOService:
                 object_name = f"{model_name}/{version}/model.pkl"
             
             # Serialize model to bytes
-            buffer = io.BytesIO()
-            joblib.dump(model, buffer)
+            # Signed (HMAC) so it can be integrity-checked before loading
+            buffer = io.BytesIO(signed_joblib_dump(model))
             buffer.seek(0)
             
             # Upload to MinIO
@@ -244,7 +245,7 @@ class MinIOService:
             response.release_conn()
             
             # Deserialize model
-            model = joblib.load(io.BytesIO(model_bytes))
+            model = signed_joblib_loads(model_bytes, object_name)
             
             logger.info(f"Loaded model from MinIO: {object_name}")
             return model
@@ -484,8 +485,8 @@ class MinIOService:
             self.client.put_object(
                 bucket_name,
                 object_name,
-                io.BytesIO(dataset_pickle),
-                length=len(dataset_pickle),
+                io.BytesIO(signed_dataset := sign(dataset_pickle)),
+                length=len(signed_dataset),
                 content_type="application/octet-stream"
             )
             

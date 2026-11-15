@@ -10,7 +10,7 @@ import logging
 import uuid
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.services.ml_schema_validator import MLSchemaValidator
 from app.services.data_provenance_service import DataProvenanceService
@@ -30,7 +30,7 @@ async def validate_schema_for_ml(
     min_records: int = Query(50, description="Minimum required records"),
     target_column: str = Query("labels_disease_classification", description="Target column name"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Validate data schema before ML training
@@ -196,7 +196,7 @@ async def prepare_ml_data(
     validate: bool = Query(True, description="Validate before preparation"),
     drop_unlabeled: bool = Query(False, description="Drop records without labels"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Prepare data from flexible_dataset_wide for ML training

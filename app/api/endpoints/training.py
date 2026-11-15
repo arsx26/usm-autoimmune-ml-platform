@@ -5,6 +5,7 @@ FastAPI routes for training ML models
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status, Query
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
+from app.core.config import settings as _cfg_settings
 import logging
 import uuid
 import numpy as np
@@ -74,8 +75,8 @@ def get_minio_service() -> MinIOService:
     import os
     return MinIOService(
         endpoint=os.getenv("MINIO_ENDPOINT", "minio:9000"),
-        access_key=os.getenv("MINIO_ROOT_USER", "minio_admin"),
-        secret_key=os.getenv("MINIO_ROOT_PASSWORD", "MinIO_P@ssw0rd_2026"),
+        access_key=_cfg_settings.MINIO_ACCESS_KEY,
+        secret_key=_cfg_settings.MINIO_SECRET_KEY,
         secure=os.getenv("MINIO_SECURE", "false").lower() == "true"
     )
 
@@ -671,8 +672,8 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
             # MinIO uses ROOT_USER/ROOT_PASSWORD, not ACCESS_KEY/SECRET_KEY
             minio_service = MinIOService(
                 endpoint=os.getenv("MINIO_ENDPOINT", "minio:9000"),
-                access_key=os.getenv("MINIO_ROOT_USER", "minio_admin"),
-                secret_key=os.getenv("MINIO_ROOT_PASSWORD", "MinIO_P@ssw0rd_2026"),
+                access_key=_cfg_settings.MINIO_ACCESS_KEY,
+                secret_key=_cfg_settings.MINIO_SECRET_KEY,
                 secure=os.getenv("MINIO_SECURE", "false").lower() == "true"
             )
             
@@ -813,6 +814,7 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
         import numpy as np
         import io as _io
         import joblib as _joblib
+        from app.core.artifact_security import signed_pickle_loads as _signed_pickle_loads, signed_joblib_loads as _signed_joblib_loads
         import pickle as _pickle
         
         base_model_jobs = params['base_model_jobs']
@@ -830,8 +832,8 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             import os as _os
             _minio_svc = MinIOService(
                 endpoint=_os.getenv("MINIO_ENDPOINT", "minio:9000"),
-                access_key=_os.getenv("MINIO_ROOT_USER", "minio_admin"),
-                secret_key=_os.getenv("MINIO_ROOT_PASSWORD", "MinIO_P@ssw0rd_2026"),
+                access_key=_cfg_settings.MINIO_ACCESS_KEY,
+                secret_key=_cfg_settings.MINIO_SECRET_KEY,
                 secure=_os.getenv("MINIO_SECURE", "false").lower() == "true"
             )
         except Exception as _e:
@@ -945,7 +947,7 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             logger.info(f"  Loading dataset arrays from MinIO: {minio_path}")
             try:
                 response = _minio_svc.client.get_object("ml-datasets", minio_path)
-                dataset_artifact = _pickle.loads(response.read())
+                dataset_artifact = _signed_pickle_loads(response.read(), minio_path)
                 response.close()
                 response.release_conn()
                 def _to_list(x):
@@ -1022,7 +1024,7 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
                     for _path in artifact_paths:
                         try:
                             _resp = _minio_svc.client.get_object(_minio_svc.models_bucket, _path)
-                            _fm = _joblib.load(_io.BytesIO(_resp.read()))
+                            _fm = _signed_joblib_loads(_resp.read(), _path)
                             _resp.close()
                             _resp.release_conn()
                             fold_models.append(_fm)
@@ -1128,8 +1130,8 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             # MinIO uses ROOT_USER/ROOT_PASSWORD, not ACCESS_KEY/SECRET_KEY
             minio_service = MinIOService(
                 endpoint=os.getenv("MINIO_ENDPOINT", "minio:9000"),
-                access_key=os.getenv("MINIO_ROOT_USER", "minio_admin"),
-                secret_key=os.getenv("MINIO_ROOT_PASSWORD", "MinIO_P@ssw0rd_2026"),
+                access_key=_cfg_settings.MINIO_ACCESS_KEY,
+                secret_key=_cfg_settings.MINIO_SECRET_KEY,
                 secure=os.getenv("MINIO_SECURE", "false").lower() == "true"
             )
             
@@ -1643,10 +1645,10 @@ async def get_feature_defaults(
             if not minio_path:
                 return {"defaults": {}, "note": "Training data not available"}
             try:
-                import pickle as _pickle
+                from app.core.artifact_security import signed_pickle_loads as _signed_pickle_loads
                 _minio = get_minio_service()
                 _resp = _minio.client.get_object("ml-datasets", minio_path)
-                _artifact = _pickle.loads(_resp.read())
+                _artifact = _signed_pickle_loads(_resp.read(), minio_path)
                 _resp.close()
                 _resp.release_conn()
                 feature_names = list(_artifact.get('feature_names') or [])

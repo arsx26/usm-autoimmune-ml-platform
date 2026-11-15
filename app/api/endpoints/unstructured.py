@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 from typing import List
 
 from app.core.database import get_db, SessionLocal
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_researcher_or_admin
 from app.models.user import User
 from app.models.ocr_job import OcrJob
 from app.services.unstructured_pipeline_service import UnstructuredPipelineService
@@ -81,7 +81,7 @@ async def upload_and_process_file_async(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_researcher_or_admin),
 ):
     """
     Submit an unstructured file for async OCR processing.
@@ -191,7 +191,7 @@ async def get_ocr_raw_text(
 async def upload_and_process_file(
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Upload unstructured file (PDF/TXT/Image) and process:
@@ -346,7 +346,7 @@ async def list_processed_files(
 async def approve_validation(
     validation_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Approve processed data and move to next stage
@@ -405,7 +405,7 @@ async def reject_validation(
     validation_id: int,
     reason: str = "",
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Reject processed data and request corrections

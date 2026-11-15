@@ -6,6 +6,7 @@ Includes ML data validation before training
 Uses FeatureEngineeringPipeline for reproducible transformations
 Uses MLBridgeService for data pipeline → ML pipeline transformation
 """
+from app.core.config import settings as _cfg_settings
 import pandas as pd
 import numpy as np
 import json
@@ -750,8 +751,8 @@ class DatasetGenerator:
                 from app.services.minio_service import MinIOService as _MinIO
                 _minio = _MinIO(
                     endpoint=_os.getenv("MINIO_ENDPOINT", "minio:9000"),
-                    access_key=_os.getenv("MINIO_ROOT_USER", "minio_admin"),
-                    secret_key=_os.getenv("MINIO_ROOT_PASSWORD", "MinIO_P@ssw0rd_2026"),
+                    access_key=_cfg_settings.MINIO_ACCESS_KEY,
+                    secret_key=_cfg_settings.MINIO_SECRET_KEY,
                     secure=_os.getenv("MINIO_SECURE", "false").lower() == "true"
                 )
                 _obj = f"feature-engineering/{batch_id}/user_specs.json"

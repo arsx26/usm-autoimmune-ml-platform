@@ -6,11 +6,12 @@ from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from sqlalchemy.orm import Session
 from typing import Optional
 import os
+from pathlib import Path
 import shutil
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.services import BatchImporter
 
@@ -24,7 +25,7 @@ async def import_data_file(
     disease_code: Optional[str] = Form(None),
     dataset_type: str = Form(...),
     auto_approve_tests: bool = Form(False),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -41,7 +42,8 @@ async def import_data_file(
         Import results and statistics
     """
     # Validate file extension
-    filename = file.filename
+    # Strip any directory components from the client-supplied name (path traversal)
+    filename = Path(file.filename or "").name
     if not filename.endswith(('.xlsx', '.xls', '.csv')):
         raise HTTPException(
             status_code=400,
@@ -170,7 +172,7 @@ async def get_file_details(
 async def preview_file(
     file: UploadFile = File(...),
     rows: int = 10,
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Preview file contents without importing

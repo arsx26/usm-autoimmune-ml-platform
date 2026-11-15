@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from app.core.database import get_db
 from app.models.user import User
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, require_researcher_or_admin
 
 router = APIRouter()
 
@@ -92,7 +92,7 @@ class PromoteRequest(BaseModel):
 async def create_dataset_version(
     version_data: VersionCreate,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Create a new dataset version
@@ -373,7 +373,7 @@ async def promote_to_production(
     dataset_id: str,
     promote_request: PromoteRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Promote a dataset version to production
@@ -464,7 +464,7 @@ async def tag_version(
     dataset_id: str,
     tags: List[str] = Query(..., description="Tags to add: stable, experimental, deprecated"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Add tags to a dataset version

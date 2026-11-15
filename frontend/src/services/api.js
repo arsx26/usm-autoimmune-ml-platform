@@ -103,6 +103,19 @@ export const authAPI = {
     const response = await api.get('/auth/sessions');
     return response.data;
   },
+
+  forgotPassword: async (email) => {
+    const response = await axios.post(`${API_BASE_URL}/auth/forgot-password`, { email });
+    return response.data;
+  },
+
+  resetPassword: async (token, newPassword) => {
+    const response = await axios.post(`${API_BASE_URL}/auth/reset-password`, {
+      token,
+      new_password: newPassword,
+    });
+    return response.data;
+  },
 };
 
 // Admin API

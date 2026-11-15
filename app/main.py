@@ -81,6 +81,7 @@ app = FastAPI(
 
 # CORS Configuration - Restrict to Tailscale VPN only
 allowed_origins = [
+    "https://myariai.arasintegrasi.ai",  # Public production domain
     f"http://{settings.TAILSCALE_IP}:8000",
     f"https://{settings.TAILSCALE_IP}:8000",
     f"http://{settings.TAILSCALE_IP}:8001",
@@ -95,7 +96,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -174,7 +175,8 @@ async def health_check():
         "service": settings.PROJECT_NAME,
         "timestamp": datetime.utcnow().isoformat(),
         "version": settings.VERSION,
-        "environment": "production" if settings.ETHICS_CLEARANCE_RECEIVED else "development",
+        "environment": os.getenv("APP_ENV", "production"),
+        "ethics_clearance_received": settings.ETHICS_CLEARANCE_RECEIVED,
         "gpu_available": gpu_available,
         "gpu_name": gpu_name,
         "ml_features": TORCH_AVAILABLE
@@ -192,8 +194,6 @@ async def root():
         "project": "Hybrid ML Platform for Autoimmune Disease Registry",
         "client": "Universiti Sains Malaysia (USM)",
         "vendor": "Aras Integrasi",
-        "data_engineer": "Syarifah Fajriyah",
-        "ml_engineer": "Iznie Humaiera",
         "api_docs": f"http://{settings.TAILSCALE_IP}:8000/docs",
         "health_check": f"http://{settings.TAILSCALE_IP}:8000/health",
         "api_endpoints": {
@@ -202,8 +202,7 @@ async def root():
             "uploads": f"{settings.API_V1_STR}/upload",
             "admin": f"{settings.API_V1_STR}/admin"
         },
-        "sprint": "Sprint 1 - Complete",
-        "status": "Operational - Ready for ML Inference"
+        "status": "Operational"
     }
 
 

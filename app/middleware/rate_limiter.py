@@ -8,6 +8,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from datetime import datetime, timedelta
 from typing import Dict, Tuple
 import time
+import ipaddress
 from collections import defaultdict
 
 
@@ -30,21 +31,51 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         
         # Rate limits by endpoint pattern
         self.rate_limits = {
-            "/api/v1/ml/training/": (30, 60),      # 30 requests per minute
-            "/api/v1/ml/ensemble/": (30, 60),      # 30 requests per minute
-            "/api/v1/upload/": (20, 60),           # 20 uploads per minute
-            "/api/v1/auth/login": (30, 60),        # 30 login attempts per minute (increased for development)
-            "/api/v1/admin/": (50, 60),            # 50 admin requests per minute
+            "/api/v1/auth/login": (10, 60),        # login brute-force protection
+            "/api/v1/auth/forgot-password": (5, 60),
+            "/api/v1/auth/reset-password": (10, 60),
+            "/api/v1/auth/register": (10, 60),
+            "/api/v1/auth/refresh": (30, 60),
+            "/api/v1/ml/train/": (30, 60),         # training endpoints
+            "/api/v1/upload/": (20, 60),           # uploads
+            "/api/v1/flexible/import": (20, 60),
+            "/api/v1/admin/": (50, 60),            # admin requests
             "default": (100, 60)                   # 100 requests per minute (general)
         }
     
+    @staticmethod
+    def _client_ip(request: Request) -> str:
+        """
+        Real client IP. X-Forwarded-For is client-controlled, so it is only honoured
+        when the direct peer is a private/loopback address (our nginx proxy), and then
+        the LAST hop is used - that is the address nginx itself observed. The first
+        hop is whatever the client claimed and must not be trusted.
+        """
+        peer = request.client.host if request.client else "unknown"
+        xff = request.headers.get("x-forwarded-for")
+        if xff:
+            try:
+                ip = ipaddress.ip_address(peer)
+                if ip.is_private or ip.is_loopback:
+                    return xff.split(",")[-1].strip() or peer
+            except ValueError:
+                pass
+        return peer
+
+    def get_rate_group(self, path: str) -> str:
+        """Name of the limit bucket a path belongs to (requests are counted per bucket)."""
+        for pattern in self.rate_limits:
+            if pattern != "default" and path.startswith(pattern):
+                return pattern
+        return "default"
+
     def get_rate_limit(self, path: str) -> Tuple[int, int]:
         """
         Get rate limit for a specific path
         Returns: (max_requests, window_seconds)
         """
         for pattern, limit in self.rate_limits.items():
-            if pattern in path:
+            if pattern != "default" and path.startswith(pattern):
                 return limit
         return self.rate_limits["default"]
     
@@ -73,10 +104,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path in ["/health", "/docs", "/redoc", "/openapi.json"]:
             return await call_next(request)
         
-        # Get client IP
-        client_ip = request.client.host
-        if "x-forwarded-for" in request.headers:
-            client_ip = request.headers["x-forwarded-for"].split(",")[0].strip()
+        client_ip = self._client_ip(request)
         
         # Get rate limit for this endpoint
         max_requests, window_seconds = self.get_rate_limit(request.url.path)
@@ -89,9 +117,11 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         cutoff_time = now - timedelta(seconds=window_seconds)
         
         # Filter recent requests
+        # Count only this bucket's requests, so e.g. normal browsing can't lock out login
+        group = self.get_rate_group(request.url.path)
         recent_requests = [
             (ts, endpoint) for ts, endpoint in self.request_history[client_ip]
-            if ts > cutoff_time
+            if ts > cutoff_time and endpoint == group
         ]
         
         # Check rate limit
@@ -112,7 +142,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             )
         
         # Add current request to history
-        self.request_history[client_ip].append((now, request.url.path))
+        self.request_history[client_ip].append((now, group))
         
         # Process request
         response = await call_next(request)

@@ -8,14 +8,19 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Dict, Any
+from pydantic import BaseModel
+import os
+import logging
 import secrets
+import hashlib
 
 from app.core.database import get_db
 from app.core.security import (
-    verify_password, 
-    get_password_hash, 
-    create_access_token, 
+    verify_password,
+    get_password_hash,
+    create_access_token,
     create_refresh_token,
+    create_password_reset_token,
     decode_token
 )
 from app.core.config import settings
@@ -24,8 +29,21 @@ from app.models.refresh_token import RefreshToken
 from app.models.revoked_token import RevokedToken
 from app.schemas.user import UserCreate, UserResponse, Token, UserLogin
 from app.api.deps import get_current_active_user, get_current_superuser
+from app.services.email_service import (
+    send_password_reset_email,
+    is_configured as smtp_is_configured,
+)
+
+
+def _password_fingerprint(hashed_password: str) -> str:
+    """Short fingerprint of the current password hash, embedded in reset tokens so
+    a token stops working the moment the password changes (one-time-use effect)."""
+    return hashlib.sha256(hashed_password.encode()).hexdigest()[:16]
 
 router = APIRouter()
+
+# Roles a user may pick for themselves at public registration (never "admin")
+SELF_SERVICE_ROLES = {"researcher", "viewer"}
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -44,21 +62,139 @@ async def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
             detail="User with this email or username already exists"
         )
     
+    # Public signup may never grant admin. Only self-service roles are honoured;
+    # anything else falls back to the default. Admins are assigned via the admin API.
+    role = user_data.role if user_data.role in SELF_SERVICE_ROLES else "researcher"
+
+    if len(user_data.password or "") < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters."
+        )
+
     # Create new user
     hashed_password = get_password_hash(user_data.password)
     new_user = User(
         email=user_data.email,
         username=user_data.username,
         full_name=user_data.full_name,
-        role=user_data.role,
+        role=role,
         hashed_password=hashed_password
     )
     
     db.add(new_user)
     db.commit()
     db.refresh(new_user)
-    
+
     return new_user
+
+
+# ============================================================================
+# PASSWORD RESET
+# ============================================================================
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    new_password: str
+
+
+@router.post("/forgot-password")
+async def forgot_password(payload: ForgotPasswordRequest, db: Session = Depends(get_db)):
+    """
+    Request a password reset link.
+
+    Always returns a generic success message (never reveals whether an email is
+    registered) to prevent account enumeration. If a matching active user exists,
+    a tokenized reset link is emailed to them.
+    """
+    generic = {"message": "If an account with that email exists, a reset link has been sent."}
+
+    email = (payload.email or "").strip().lower()
+    if not email:
+        return generic
+
+    user = db.query(User).filter(func.lower(User.email) == email).first()
+    if not user or not user.is_active:
+        return generic
+
+    token = create_password_reset_token({
+        "sub": user.username,
+        "user_id": user.id,
+        "email": user.email,
+        "pw_fp": _password_fingerprint(user.hashed_password),
+    })
+    reset_link = f"{settings.FRONTEND_URL.rstrip('/')}/reset-password?token={token}"
+
+    send_password_reset_email(user.email, reset_link, settings.RESET_TOKEN_EXPIRE_MINUTES)
+
+    response = dict(generic)
+    # Dev/demo fallback only: when no mail server is configured, surface the link
+    # so resets still work. Never leak it once SMTP is configured (enumeration/abuse).
+    if not smtp_is_configured() and os.getenv("EXPOSE_RESET_LINK", "false").lower() == "true":
+        response["reset_link"] = reset_link
+    elif not smtp_is_configured():
+        logging.getLogger(__name__).warning(
+            "SMTP not configured; reset link for %s NOT returned (set EXPOSE_RESET_LINK=true for dev). Link: %s",
+            user.email, reset_link)
+    return response
+
+
+@router.post("/reset-password")
+async def reset_password(payload: ResetPasswordRequest, db: Session = Depends(get_db)):
+    """
+    Complete a password reset using the token from the emailed link.
+
+    The token is single-use (bound to the current password hash) and expires after
+    RESET_TOKEN_EXPIRE_MINUTES. On success, all existing sessions are invalidated.
+    """
+    try:
+        data = decode_token(payload.token)
+    except HTTPException:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This reset link is invalid or has expired. Please request a new one."
+        )
+
+    if data.get("type") != "password_reset":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid reset token."
+        )
+
+    user = db.query(User).filter(User.id == data.get("user_id")).first()
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This reset link is invalid or has expired. Please request a new one."
+        )
+
+    # One-time-use: the token's fingerprint must still match the current password hash.
+    if data.get("pw_fp") != _password_fingerprint(user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="This reset link has already been used or is no longer valid."
+        )
+
+    if not payload.new_password or len(payload.new_password) < 8:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Password must be at least 8 characters."
+        )
+
+    # Update password and invalidate all existing sessions
+    user.hashed_password = get_password_hash(payload.new_password)
+    user.token_version += 1
+    db.query(RefreshToken).filter(
+        RefreshToken.user_id == user.id,
+        RefreshToken.is_revoked == False
+    ).update({"is_revoked": True, "revoked_at": datetime.now(timezone.utc)})
+    db.commit()
+
+    return {"message": "Password has been reset successfully. You can now log in with your new password."}
 
 
 @router.post("/login", response_model=Token)

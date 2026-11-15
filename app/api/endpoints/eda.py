@@ -17,7 +17,7 @@ import uuid as uuid_lib
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.models.dataset import Dataset, EDAReport
 from app.models.flexible_data import FlexibleDatasetWide, ImportPreviewStaging
@@ -75,7 +75,7 @@ async def upload_dataset(
     file: UploadFile = File(...),
     name: str = Form(...),
     description: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -505,7 +505,7 @@ async def handle_missing_values(
     batch_id: str,
     strategy: Dict[str, str] = None,
     threshold: float = Query(default=0.5, ge=0, le=1),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -611,7 +611,7 @@ async def encode_categorical(
     dataset_id: int,
     encoding_type: str = Query(default='auto', regex='^(auto|label|onehot)$'),
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -662,7 +662,7 @@ async def normalize_data(
     batch_id: str,
     method: str = Query(default='standard', regex='^(standard|minmax|robust)$'),
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -819,7 +819,7 @@ async def winsorize_data(
     lower_percentile: float = Query(default=0.01, ge=0.0, le=0.1),
     upper_percentile: float = Query(default=0.99, ge=0.9, le=1.0),
     columns: Optional[List[str]] = None,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -918,7 +918,7 @@ async def winsorize_data(
 async def filter_high_missing_variables(
     batch_id: str,
     threshold: float = Query(default=0.5, ge=0.0, le=1.0),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -1017,7 +1017,7 @@ async def run_complete_preprocessing_pipeline(
         "winsorize_upper": 0.99,
         "standardization_method": "standard"
     }),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -1205,7 +1205,7 @@ async def get_eda_reports(
 @router.delete("/datasets/{dataset_id}")
 async def delete_dataset(
     dataset_id: int,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """Delete dataset (soft delete)"""

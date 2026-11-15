@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.services.file_parser import FileParser
 from app.services.qwen_ocr_service import QwenOCRService
@@ -38,7 +38,7 @@ async def upload_multi_format_file(
     file: UploadFile = File(...),
     dataset_type: str = Form(...),
     description: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -213,7 +213,7 @@ async def upload_multi_format_file(
 async def preview_file_contents(
     file: UploadFile = File(...),
     rows: int = 10,
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_researcher_or_admin)
 ):
     """
     Preview file contents without saving (any format)
@@ -299,7 +299,7 @@ async def get_supported_formats():
 async def upload_multiple_files(
     files: List[UploadFile] = File(...),
     dataset_type: str = Form(...),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db)
 ):
     """
