@@ -34,7 +34,6 @@ import {
   ChevronLeft,
   ChevronRight,
   X,
-  Check,
   Clock,
   FileCheck,
   Zap,
@@ -674,60 +673,12 @@ const [sessionId, setSessionId] = useState(null);
           </div>
         )}
 
-        {/* Search & Filter Bar (Upload stage only) */}
-        {stage === 'upload' && (
-          <div className="px-8 py-4 bg-white border-b border-gray-200">
-            <div className="flex items-center gap-4">
-              {/* Search Bar */}
-              <div className="relative flex-1 max-w-md">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
-                <input
-                  type="text"
-                  placeholder="Search documents..."
-                  value={uploadSearchQuery}
-                  onChange={(e) => setUploadSearchQuery(e.target.value)}
-                  className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent"
-                />
-              </div>
-              
-              {/* Sort Filter */}
-              <div className="flex items-center gap-2">
-                <Filter className="w-4 h-4 text-gray-500" />
-                <select
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value)}
-                  className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white"
-                >
-                  <option value="newest">Newest → Oldest</option>
-                  <option value="oldest">Oldest → Newest</option>
-                </select>
-              </div>
-              
-              {/* File Type Filter */}
-              <select
-                value={fileTypeFilter}
-                onChange={(e) => setFileTypeFilter(e.target.value)}
-                className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white"
-              >
-                <option value="all">All File Types</option>
-                <option value="CSV">CSV</option>
-                <option value="Excel">Excel</option>
-                <option value="PDF">PDF</option>
-                <option value="Image">Image</option>
-                <option value="JSON">JSON</option>
-                <option value="XML">XML</option>
-              </select>
-            </div>
-          </div>
-        )}
-
         {/* Stage Indicator */}
-        <div className={stage === 'upload' ? 'px-8 py-6' : 'max-w-7xl mx-auto mb-8'}>
-          {stage === 'upload' ? (
-            /* Modern Neutral Stepper (Upload stage only) */
-            <div 
-              className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm"
-            >
+        <div className={stage === 'upload' ? 'px-8 py-6' : 'max-w-7xl mx-auto mb-8 mt-6'}>
+          {/* Boxed stepper — kept consistent across all 4 stages */}
+          <div
+            className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm"
+          >
               <div className="flex items-center justify-between">
                 {['upload', 'processing', 'preview', 'saving'].map((s, idx) => (
                   <div key={s} className="flex items-center flex-1">
@@ -768,32 +719,7 @@ const [sessionId, setSessionId] = useState(null);
                   </div>
                 ))}
               </div>
-            </div>
-          ) : (
-            /* Original Circle Stepper (Other stages) */
-            <div className="flex items-center justify-between">
-              {['upload', 'processing', 'preview', 'saving'].map((s, idx) => (
-                <div key={s} className="flex items-center">
-                  <div className={`flex items-center justify-center w-14 h-14 rounded-full border-2 ${ 
-                    stage === s ? 'border-[#0F0F11] bg-[#0F0F11] text-white' : 
-                    ['processing', 'preview', 'saving'].indexOf(stage) > idx - 1 ? 'border-[#7B5CF0] bg-[#7B5CF0] text-white' : 
-                    'border-gray-300 bg-white text-gray-400'
-                  }`}>
-                    {s === 'upload' && <Upload className="w-6 h-6" />}
-                    {s === 'processing' && <Zap className="w-6 h-6" />}
-                    {s === 'preview' && <Eye className="w-6 h-6" />}
-                    {s === 'saving' && <Save className="w-6 h-6" />}
-                  </div>
-                  <div className="ml-4">
-                    <p className={`text-base font-semibold ${stage === s ? 'text-[#0F0F11]' : 'text-gray-500'}`}>
-                      {s.charAt(0).toUpperCase() + s.slice(1)}
-                    </p>
-                  </div>
-                  {idx < 3 && <ChevronRight className="w-6 h-6 text-gray-300 mx-6" />}
-                </div>
-              ))}
-            </div>
-          )}
+          </div>
         </div>
 
         {/* Main Content */}
@@ -861,7 +787,7 @@ const [sessionId, setSessionId] = useState(null);
           {stage === 'upload' && (
             <div className="bg-white rounded-xl shadow-sm border border-gray-200 mt-6 overflow-hidden">
               <div className="px-6 py-5 border-b border-gray-200 bg-gray-50">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between mb-4">
                   <div>
                     <h3 className="text-lg font-semibold text-gray-900">Recent Uploads</h3>
                     <p className="text-xs text-gray-500 mt-1">Files uploaded by team members</p>
@@ -876,6 +802,44 @@ const [sessionId, setSessionId] = useState(null);
                     <span className="text-xs font-medium">Refresh</span>
                   </button>
                 </div>
+
+                {/* Search & Filter row — scoped to this table */}
+                <div className="flex items-center gap-4">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
+                    <input
+                      type="text"
+                      placeholder="Search documents..."
+                      value={uploadSearchQuery}
+                      onChange={(e) => setUploadSearchQuery(e.target.value)}
+                      className="w-full pl-10 pr-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 focus:border-transparent bg-white"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Filter className="w-4 h-4 text-gray-500" />
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value)}
+                      className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white"
+                    >
+                      <option value="newest">Newest → Oldest</option>
+                      <option value="oldest">Oldest → Newest</option>
+                    </select>
+                  </div>
+                  <select
+                    value={fileTypeFilter}
+                    onChange={(e) => setFileTypeFilter(e.target.value)}
+                    className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-purple-500 bg-white"
+                  >
+                    <option value="all">All File Types</option>
+                    <option value="CSV">CSV</option>
+                    <option value="Excel">Excel</option>
+                    <option value="PDF">PDF</option>
+                    <option value="Image">Image</option>
+                    <option value="JSON">JSON</option>
+                    <option value="XML">XML</option>
+                  </select>
+                </div>
               </div>
               <div className="overflow-x-auto" style={{ maxHeight: '420px' }}>
                 <table className="w-full">
@@ -886,14 +850,13 @@ const [sessionId, setSessionId] = useState(null);
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Time</th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">File Type</th>
                       <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Records</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Status</th>
                       <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider w-20">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-200">
                     {uploadsLoading ? (
                       <tr>
-                        <td colSpan="7" className="px-6 py-8 text-center">
+                        <td colSpan="6" className="px-6 py-8 text-center">
                           <div className="flex items-center justify-center gap-2">
                             <Loader2 className="w-5 h-5 text-purple-600 animate-spin" />
                             <span className="text-gray-500">Loading recent uploads...</span>
@@ -902,7 +865,7 @@ const [sessionId, setSessionId] = useState(null);
                       </tr>
                     ) : recentUploads.length === 0 ? (
                       <tr>
-                        <td colSpan="7" className="px-6 py-8 text-center">
+                        <td colSpan="6" className="px-6 py-8 text-center">
                           <div className="flex flex-col items-center gap-2">
                             <FileText className="w-12 h-12 text-gray-300" />
                             <p className="text-gray-500">No recent uploads yet</p>
@@ -944,9 +907,8 @@ const [sessionId, setSessionId] = useState(null);
                             minute: '2-digit', 
                             second: '2-digit' 
                           })} 
-                          fileType={upload.file_type} 
+                          fileType={upload.file_type}
                           records={upload.row_count}
-                          status={upload.ml_prep_status}
                           isOwner={upload.is_owner}
                           onDelete={() => handleDeleteUpload(upload.id)}
                         />
@@ -1255,7 +1217,7 @@ const [sessionId, setSessionId] = useState(null);
 }
 
 // ========== UPLOADED FILE ROW COMPONENT ==========
-function UploadedFileRow({ uploadId, fileName, user, time, fileType, records, status, isOwner = true, onDelete }) {
+function UploadedFileRow({ uploadId, fileName, user, time, fileType, records, isOwner = true, onDelete }) {
   // Profile avatar color map - soft, subtle pastels matching dashboard
   const getAvatarColor = (username) => {
     const colors = [
@@ -1306,31 +1268,6 @@ function UploadedFileRow({ uploadId, fileName, user, time, fileType, records, st
     );
   };
 
-  // Status badge (neutral theme)
-  const getStatusBadge = () => {
-    const statusMap = {
-      'not_started': { bg: 'bg-gray-100', text: 'text-gray-600', label: 'Not Started', icon: Clock },
-      'ready': { bg: 'bg-green-50', text: 'text-green-700', label: 'Ready', icon: CheckCircle },
-      'processing': { bg: 'bg-blue-50', text: 'text-blue-700', label: 'Processing', icon: Loader2 },
-      'complete': { bg: 'bg-gray-100', text: 'text-gray-700', label: 'Complete', icon: Check }
-    };
-    
-    const config = statusMap[status] || statusMap['not_started'];
-    const IconComponent = config.icon;
-    
-    // Dim colors for non-owned files
-    const bgClass = !isOwner ? 'bg-gray-50' : config.bg;
-    const textClass = !isOwner ? 'text-gray-400' : config.text;
-    
-    return (
-      <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full ${bgClass} ${textClass} text-xs font-medium`}>
-        <IconComponent className={`w-3.5 h-3.5 ${status === 'processing' ? 'animate-spin' : ''}`} />
-        {config.label}
-        {!isOwner && <Lock className="w-3 h-3 ml-0.5" />}
-      </span>
-    );
-  };
-
   return (
     <tr className={`hover:bg-gray-50 transition-colors ${!isOwner ? 'bg-gray-50/50' : ''}`}>
       <td className="px-6 py-3">
@@ -1376,7 +1313,6 @@ function UploadedFileRow({ uploadId, fileName, user, time, fileType, records, st
         </span>
         <span className="text-xs text-gray-500 ml-1">rows</span>
       </td>
-      <td className="px-6 py-3">{getStatusBadge()}</td>
       <td className="px-6 py-3">
         <div className="flex items-center justify-center">
           {isOwner && onDelete && (

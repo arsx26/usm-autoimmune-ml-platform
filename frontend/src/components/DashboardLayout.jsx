@@ -24,8 +24,6 @@ import {
   Bell,
   Tag,
   Settings,
-  PanelLeftOpen,
-  PanelLeftClose,
   Award,
   Eye
 } from 'lucide-react';
@@ -112,7 +110,7 @@ export default function DashboardLayout({ children }) {
           cursor: sidebarExpanded ? 'default' : 'pointer',
           fontSize: '80%',
           background: 'linear-gradient(180deg, #FFFFFF 0%, #FBFAFD 50%, #F5F2FA 100%)',
-          borderRight: '1px solid rgba(124,58,237,0.06)'
+          borderRight: '1px solid rgba(30,27,75,0.14)'
         }}
       >
         {/* Soft atmospheric glow at top */}
@@ -124,8 +122,8 @@ export default function DashboardLayout({ children }) {
         />
 
         {/* Brand with Toggle */}
-        <div className="h-16 flex items-center border-b border-black/[0.06] relative z-10" style={{ paddingTop: '8px', paddingLeft: sidebarExpanded ? '10px' : '0', paddingRight: sidebarExpanded ? '10px' : '0', justifyContent: sidebarExpanded ? 'space-between' : 'center' }}>
-          <div className="flex items-center" style={{ gap: sidebarExpanded ? '8px' : '0' }}>
+        <div className="h-[70px] flex items-center border-b border-black/[0.06] relative z-10" style={{ paddingLeft: sidebarExpanded ? '14px' : '0', paddingRight: sidebarExpanded ? '14px' : '0', justifyContent: sidebarExpanded ? 'flex-start' : 'center' }}>
+          <div className="flex items-center" style={{ gap: sidebarExpanded ? '10px' : '0' }}>
             <div
               onClick={(e) => {
                 e.stopPropagation();
@@ -188,18 +186,6 @@ export default function DashboardLayout({ children }) {
               </span>
             )}
           </div>
-
-          {/* Close button when expanded */}
-          {sidebarExpanded && (
-            <button
-              onClick={() => setSidebarExpanded(false)}
-              className="p-1.5 rounded-md hover:bg-[#7C3AED]/[0.08] text-[#1E1B4B]/40 hover:text-[#1E1B4B]/80 transition-all cursor-pointer flex-shrink-0"
-              style={{ marginLeft: '8px' }}
-              title="Close sidebar"
-            >
-              <PanelLeftClose className="w-3.5 h-3.5" />
-            </button>
-          )}
         </div>
 
         {/* Navigation */}
