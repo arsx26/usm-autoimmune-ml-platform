@@ -20,8 +20,8 @@ export default function ModelingStepsNav() {
   const currentIdx = STEPS.findIndex((step) => pathname.startsWith(step.path));
 
   return (
-    <div className="px-6 pt-6 pb-2">
-      <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm">
+    <div className="px-6 pt-4 pb-2" style={{ zoom: 0.78 }}>
+      <div className="bg-white rounded-xl py-3 px-5 border border-gray-200 shadow-sm">
         <div className="flex items-center justify-between">
           {STEPS.map((step, idx) => {
             const Icon = step.icon;
@@ -32,24 +32,24 @@ export default function ModelingStepsNav() {
               <div key={step.path} className="flex items-center flex-1">
                 <button
                   onClick={() => navigate(step.path)}
-                  className="flex items-center gap-3 text-left"
+                  className="flex items-center gap-2.5 text-left"
                 >
-                  <div className={`flex items-center justify-center w-11 h-11 rounded-xl transition-all ${
+                  <div className={`flex items-center justify-center w-8 h-8 rounded-lg transition-all ${
                     isActive ? 'bg-[#1a0a2e] text-white' :
                     isPast ? 'bg-gray-100 text-gray-700' :
                     'bg-gray-50 text-gray-400'
                   }`}>
-                    <Icon className="w-5 h-5" />
+                    <Icon className="w-4 h-4" />
                   </div>
                   <div>
-                    <p className={`text-sm font-semibold ${
+                    <p className={`text-sm font-semibold leading-tight ${
                       isActive ? 'text-[#1a0a2e]' :
                       isPast ? 'text-gray-700' :
                       'text-gray-500'
                     }`}>
                       {step.label}
                     </p>
-                    <p className="text-xs text-gray-500">Step {idx + 1}</p>
+                    <p className="text-xs text-gray-500 leading-tight">Step {idx + 1}</p>
                   </div>
                 </button>
                 {idx < STEPS.length - 1 && (
