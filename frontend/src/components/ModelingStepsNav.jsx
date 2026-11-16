@@ -19,7 +19,8 @@ export default function ModelingStepsNav() {
   const { pathname } = useLocation();
 
   return (
-    <div className="bg-white/60 backdrop-blur-sm px-6 pt-2">
+    <div className="bg-white/60 backdrop-blur-sm border-b border-white/40">
+      <div className="px-6 py-4">
       <div className="flex items-center gap-2 border-b border-white/40">
         {STEPS.map((step, idx) => {
           const Icon = step.icon;
@@ -47,6 +48,7 @@ export default function ModelingStepsNav() {
             </button>
           );
         })}
+      </div>
       </div>
     </div>
   );
