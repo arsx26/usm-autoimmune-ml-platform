@@ -1,7 +1,7 @@
 /**
  * ModelingStepsNav — horizontal tab bar for Modeling pages, styled to match the
- * tab strip in the Data Preparation workflow (numbered badges, bottom-border
- * active indicator).
+ * boxed stepper on the Data Preparation page (rounded icon tiles, title +
+ * "Step N" subtitle, connector lines between steps).
  * Shows: Training Jobs → Registry → Comparison → Explainability
  */
 import { useNavigate, useLocation } from 'react-router-dom';
@@ -17,38 +17,52 @@ const STEPS = [
 export default function ModelingStepsNav() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
+  const currentIdx = STEPS.findIndex((step) => pathname.startsWith(step.path));
 
   return (
-    <div className="bg-white/60 backdrop-blur-sm border-b border-white/40">
-      <div className="px-6 py-4">
-      <div className="flex items-center gap-2 border-b border-white/40">
-        {STEPS.map((step, idx) => {
-          const Icon = step.icon;
-          const isActive = pathname.startsWith(step.path);
+    <div className="px-6 pt-6 pb-2">
+      <div className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm">
+        <div className="flex items-center justify-between">
+          {STEPS.map((step, idx) => {
+            const Icon = step.icon;
+            const isActive = idx === currentIdx;
+            const isPast = idx < currentIdx;
 
-          return (
-            <button
-              key={step.path}
-              onClick={() => navigate(step.path)}
-              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
-                isActive
-                  ? 'border-purple-primary text-purple-primary'
-                  : 'border-transparent text-gray-muted hover:text-black-text'
-              }`}
-            >
-              <div className="flex items-center gap-2">
-                <span className={`text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold transition-all ${
-                  isActive ? 'bg-purple-primary text-white' : 'bg-gray-200 text-gray-700'
-                }`}>
-                  {idx + 1}
-                </span>
-                <Icon className="w-4 h-4" />
-                {step.label}
+            return (
+              <div key={step.path} className="flex items-center flex-1">
+                <button
+                  onClick={() => navigate(step.path)}
+                  className="flex items-center gap-3 text-left"
+                >
+                  <div className={`flex items-center justify-center w-11 h-11 rounded-xl transition-all ${
+                    isActive ? 'bg-[#1a0a2e] text-white' :
+                    isPast ? 'bg-gray-100 text-gray-700' :
+                    'bg-gray-50 text-gray-400'
+                  }`}>
+                    <Icon className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <p className={`text-sm font-semibold ${
+                      isActive ? 'text-[#1a0a2e]' :
+                      isPast ? 'text-gray-700' :
+                      'text-gray-500'
+                    }`}>
+                      {step.label}
+                    </p>
+                    <p className="text-xs text-gray-500">Step {idx + 1}</p>
+                  </div>
+                </button>
+                {idx < STEPS.length - 1 && (
+                  <div className="flex-1 mx-4">
+                    <div className={`h-[2px] rounded-full transition-all ${
+                      idx < currentIdx ? 'bg-gray-300' : 'bg-gray-200'
+                    }`} />
+                  </div>
+                )}
               </div>
-            </button>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
       </div>
     </div>
   );
