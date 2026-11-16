@@ -684,7 +684,11 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
             dataset_metadata = dataset_result.get('metadata', {})
             batch_id = dataset_metadata.get('batch_id', 'unknown')
             target_column = dataset_metadata.get('target_column', params.get('target_column', 'labels_disease_classification'))
-            
+
+            # Persist for Training History to resolve the original uploaded dataset's name
+            serializable_result['batch_id'] = batch_id
+            serializable_result['target_column'] = target_column
+
             # Save all fold models
             fold_models = result.get('fold_models', [])
             minio_paths = []
@@ -1097,6 +1101,9 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
         _bm_names_str = [k.value if hasattr(k, 'value') else str(k) for k in oof_predictions.keys()]
 
         result = {
+            # Persisted so Training History can resolve the original uploaded dataset's name
+            'batch_id': batch_id,
+            'target_column': target_column,
             # Standard keys — read by models/list and models/metrics
             'oof_auc': float(ensemble_oof_auc),
             'test_auc': float(ensemble_test_auc),
@@ -2101,6 +2108,8 @@ async def get_training_history(
             test_f1=job.test_f1 or result.get('test_f1'),
             training_time_seconds=training_time or result.get('training_time_seconds'),
             dataset_id=job.dataset_id,
+            dataset_batch_id=(result.get('batch_id') if result.get('batch_id') not in (None, 'unknown') else None),
+            target_column=result.get('target_column'),
             user_id=job.user_id,
             username=job.user.username if job.user else None,
             user_full_name=job.user.full_name if job.user else None

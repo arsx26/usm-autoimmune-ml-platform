@@ -737,50 +737,44 @@ async def get_recent_uploads(
     
     # Get saved datasets - JOIN with users table to get actual uploader
     if include_saved:
-        # Pre-compute labeled counts for all batches in a single query (efficient)
-        labeled_counts = {}
+        # Pre-compute labeled counts for all batches in a single query (efficient).
+        # Discovers ANY "labels_*" column dynamically (jsonb_object_keys) instead of
+        # checking a hardcoded list — the labeling tool can generate column names like
+        # "labels_age_level" or "labels_crp_level" from arbitrary source columns, which
+        # a fixed list of 3 names would silently miss and report as "not labeled".
+        labeled_counts = {}  # batch_key -> {'total': int, 'columns': [{'column','labeled_count'}, ...] sorted desc}
         try:
             from sqlalchemy import text as sa_text
             label_q = db.execute(sa_text("""
-                SELECT import_batch_id::text,
-                       COUNT(*) as total,
-                       COUNT(*) FILTER (
-                           WHERE (data->>'labels_disease_classification' IS NOT NULL
-                                  AND data->>'labels_disease_classification' NOT IN ('', 'null', 'None', 'nan'))
-                              OR (data->>'labels_disease_severity' IS NOT NULL
-                                  AND data->>'labels_disease_severity' NOT IN ('', 'null', 'None', 'nan'))
-                              OR (data->>'labels_custom' IS NOT NULL
-                                  AND data->>'labels_custom' NOT IN ('', 'null', 'None', 'nan'))
-                       ) as labeled,
-                       COUNT(*) FILTER (
-                           WHERE data->>'labels_disease_classification' IS NOT NULL
-                             AND data->>'labels_disease_classification' NOT IN ('', 'null', 'None', 'nan')
-                       ) as dc_count,
-                       COUNT(*) FILTER (
-                           WHERE data->>'labels_disease_severity' IS NOT NULL
-                             AND data->>'labels_disease_severity' NOT IN ('', 'null', 'None', 'nan')
-                       ) as ds_count,
-                       COUNT(*) FILTER (
-                           WHERE data->>'labels_custom' IS NOT NULL
-                             AND data->>'labels_custom' NOT IN ('', 'null', 'None', 'nan')
-                       ) as custom_count
-                FROM flexible_dataset_wide
-                GROUP BY import_batch_id
+                WITH label_keys AS (
+                    SELECT DISTINCT f.import_batch_id, key
+                    FROM flexible_dataset_wide f, jsonb_object_keys(f.data) AS key
+                    WHERE key LIKE 'labels_%'
+                ),
+                label_counts AS (
+                    SELECT f.import_batch_id, lk.key,
+                           COUNT(*) FILTER (
+                               WHERE f.data->>lk.key IS NOT NULL
+                                 AND f.data->>lk.key NOT IN ('', 'null', 'None', 'nan')
+                           ) AS labeled_count
+                    FROM flexible_dataset_wide f
+                    JOIN label_keys lk ON lk.import_batch_id = f.import_batch_id
+                    GROUP BY f.import_batch_id, lk.key
+                ),
+                totals AS (
+                    SELECT import_batch_id, COUNT(*) AS total
+                    FROM flexible_dataset_wide
+                    GROUP BY import_batch_id
+                )
+                SELECT t.import_batch_id::text, t.total, lc.key, COALESCE(lc.labeled_count, 0)
+                FROM totals t
+                LEFT JOIN label_counts lc ON lc.import_batch_id = t.import_batch_id
+                ORDER BY t.import_batch_id, COALESCE(lc.labeled_count, 0) DESC
             """))
-            for lr in label_q:
-                dc_count = int(lr[3])
-                ds_count = int(lr[4])
-                custom_count = int(lr[5])
-                # Determine which label column is most populated
-                if dc_count >= ds_count and dc_count >= custom_count and dc_count > 0:
-                    active_col = 'labels_disease_classification'
-                elif ds_count >= custom_count and ds_count > 0:
-                    active_col = 'labels_disease_severity'
-                elif custom_count > 0:
-                    active_col = 'labels_custom'
-                else:
-                    active_col = 'labels_disease_classification'  # default
-                labeled_counts[lr[0]] = (int(lr[2]), int(lr[1]), active_col)
+            for batch_key, total, label_column, labeled_count in label_q:
+                entry = labeled_counts.setdefault(batch_key, {'total': int(total), 'columns': []})
+                if label_column:
+                    entry['columns'].append({'column': label_column, 'labeled_count': int(labeled_count)})
         except Exception as e:
             logger.warning(f"Could not compute labeled counts: {e}")
 
@@ -835,11 +829,19 @@ async def get_recent_uploads(
             else:
                 uploaded_date = 'Unknown'
             
-            # Compute ml_prep_status from label counts
+            # Compute ml_prep_status from label counts. `columns` is pre-sorted by
+            # labeled_count DESC, so the first entry is whichever label column is
+            # most populated for this batch (handles any dynamically-named column).
             batch_key = str(row.import_batch_id)
-            labeled, total, active_label_column = labeled_counts.get(
-                batch_key, (0, row.row_count, 'labels_disease_classification')
-            )
+            batch_info = labeled_counts.get(batch_key)
+            columns = batch_info['columns'] if batch_info else []
+            total = batch_info['total'] if batch_info else row.row_count
+            if columns:
+                active_label_column = columns[0]['column']
+                labeled = columns[0]['labeled_count']
+            else:
+                active_label_column = 'labels_disease_classification'
+                labeled = 0
             if labeled >= total and total > 0:
                 ml_prep_status = 'ml_ready'
             elif labeled > 0:
@@ -856,6 +858,9 @@ async def get_recent_uploads(
                 'row_count': row.row_count,
                 'labeled_count': labeled,
                 'active_label_column': active_label_column,
+                # All label columns found on this batch with >0 labeled rows, so the
+                # frontend can offer a choice when a batch was labeled more than once.
+                'available_label_columns': [c for c in columns if c['labeled_count'] > 0],
                 'status': 'saved',
                 'ml_prep_status': ml_prep_status,
                 'is_owner': uploader_id == current_user.id if uploader_id else False

@@ -243,6 +243,8 @@ class TrainingHistoryItem(BaseModel):
     test_f1: Optional[float] = None
     training_time_seconds: Optional[float] = None
     dataset_id: Optional[str] = None
+    dataset_batch_id: Optional[str] = None
+    target_column: Optional[str] = None
     user_id: Optional[int] = None
     username: Optional[str] = None
     user_full_name: Optional[str] = None
