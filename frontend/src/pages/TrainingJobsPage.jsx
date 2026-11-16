@@ -58,6 +58,12 @@ const AVAILABLE_MODELS = [
   { id: 'mlp', name: 'ANN (MLP)', icon: Brain, category: 'Neural Network', implemented: true, speed: 'Moderate', interpretability: 'Low' }
 ];
 
+// SVM (esp. with an RBF kernel) and MLP fit substantially more parameters than
+// tree/linear models and are well-documented to need more training examples to
+// generalize well. Flagged as a soft, visible hint only — never hidden/blocking.
+const DATA_HUNGRY_MODEL_IDS = ['svm', 'mlp'];
+const SMALL_DATASET_THRESHOLD = 200; // below this, flag data-hungry models
+
 export default function TrainingJobsPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -181,7 +187,10 @@ export default function TrainingJobsPage() {
     const fetchDatasets = async () => {
       try {
         console.log('[Training] Fetching datasets...');
-        const response = await flexibleAPI.getRecentUploads(50, true, true);
+        // includeStaging=false: unsaved preview sessions aren't real import batches —
+        // training against one fails since they never land in flexible_dataset_wide —
+        // and including them was the source of confusing duplicate-named entries here.
+        const response = await flexibleAPI.getRecentUploads(50, false, true);
         console.log('[Training] Got uploads:', response.uploads?.length || 0);
         
         if (!response.uploads || response.uploads.length === 0) {
@@ -198,11 +207,15 @@ export default function TrainingJobsPage() {
             original_filename: upload.file_name,
             uploaded_at: upload.uploaded_at,
             record_count: upload.row_count || 0,
-            labeled_count: upload.row_count || 0,
+            labeled_count: upload.labeled_count ?? 0,
             dataset_type: upload.dataset_type || 'General',
             source: upload.source || 'Upload',
             is_staging: upload.source === 'staging',
             isToday: new Date(upload.uploaded_at).toDateString() === new Date().toDateString(),
+            // ML Prep readiness — 'ml_ready' | 'in_progress' | 'not_started'
+            ml_prep_status: upload.ml_prep_status || 'not_started',
+            active_label_column: upload.active_label_column || null,
+            available_label_columns: upload.available_label_columns || [],
           }));
         
         console.log('[Training] Datasets transformed:', datasets.length);
@@ -213,11 +226,24 @@ export default function TrainingJobsPage() {
                               sessionStorage.getItem('current_batch_id') || 
                               config.batchId;
         
+        // When auto-selecting (not an explicit click in the dialog), still sync the
+        // target column to this dataset's detected label column — otherwise it would
+        // silently keep whatever was last in config (often the hardcoded default),
+        // which may not even exist on this dataset. An explicit target_column passed
+        // via navigation state (from ML Prep's Target Selection) always wins.
+        const syncTargetColumn = (dataset) => {
+          if (!location.state?.target_column && dataset?.active_label_column) {
+            setConfig(prev => ({ ...prev, targetColumn: dataset.active_label_column }));
+          }
+        };
+
         if (targetBatchId && datasets.length > 0) {
-          const match = datasets.find(d => d.batch_id === targetBatchId);
-          setSelectedDataset(match || datasets[0]);
+          const match = datasets.find(d => d.batch_id === targetBatchId) || datasets[0];
+          setSelectedDataset(match);
+          syncTargetColumn(match);
         } else if (datasets.length > 0 && !selectedDataset) {
           setSelectedDataset(datasets[0]);  // always default to newest
+          syncTargetColumn(datasets[0]);
         }
         
       } catch (error) {
@@ -746,6 +772,10 @@ export default function TrainingJobsPage() {
                   <p className="text-sm text-gray-muted mt-1">Results will appear here after your first run completes</p>
                 </div>
               ) : (() => {
+                // Resolve a training job's original uploaded dataset name from its
+                // persisted batch_id, so history doesn't just show a raw job UUID.
+                const batchIdToName = new Map(availableDatasets.map(d => [d.batch_id, d.original_filename]));
+
                 // ── Group jobs into sessions by dataset_id ──
                 const sessionsMap = new Map();
                 trainingHistory.forEach(job => {
@@ -761,6 +791,7 @@ export default function TrainingJobsPage() {
                     latestDate: jobs.reduce((d, j) => new Date(j.created_at) > new Date(d) ? j.created_at : d, jobs[0].created_at),
                     bestAuc: Math.max(...jobs.map(j => j.test_auc || j.oof_auc || 0).filter(Boolean)),
                     datasetId: jobs[0].dataset_id,
+                    datasetName: batchIdToName.get(jobs[0].dataset_batch_id) || null,
                   }))
                   .sort((a, b) => new Date(b.latestDate) - new Date(a.latestDate));
 
@@ -774,7 +805,7 @@ export default function TrainingJobsPage() {
                       (j.dataset_id || '').toLowerCase().includes(q) ||
                       (j.status || '').toLowerCase().includes(q) ||
                       (j.job_type || '').toLowerCase().includes(q)
-                    ) || (s.datasetId || '').toLowerCase().includes(q)
+                    ) || (s.datasetId || '').toLowerCase().includes(q) || (s.datasetName || '').toLowerCase().includes(q)
                   );
                 }
 
@@ -818,8 +849,10 @@ export default function TrainingJobsPage() {
                                 {isToday && <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-purple-primary text-white">Today</span>}
                                 <span className="text-[11px] text-gray-400">{baseCount} base{ensembleCount ? `, ${ensembleCount} ensemble` : ''}</span>
                               </div>
-                              <div className="text-[11px] text-gray-400 mt-0.5 font-mono truncate">
-                                {session.datasetId ? `dataset: ${session.datasetId.slice(0, 8)}…` : 'no dataset ref'}
+                              <div className="text-[11px] text-gray-400 mt-0.5 truncate">
+                                {session.datasetName
+                                  ? <span className="font-medium text-gray-500">{session.datasetName}</span>
+                                  : session.datasetId ? <span className="font-mono">dataset: {session.datasetId.slice(0, 8)}…</span> : 'no dataset ref'}
                               </div>
                               {/* Submitted by */}
                               {session.jobs[0]?.user_full_name && (
@@ -935,7 +968,13 @@ export default function TrainingJobsPage() {
           selectedDataset={selectedDataset}
           onSelectDataset={(dataset) => {
             setSelectedDataset(dataset);
-            setConfig(prev => ({ ...prev, batchId: dataset.batch_id }));
+            setConfig(prev => ({
+              ...prev,
+              batchId: dataset.batch_id,
+              // Default to this dataset's most-labeled column; the Setup step lets
+              // the user override it if the batch has more than one labeled column.
+              targetColumn: dataset.active_label_column || prev.targetColumn
+            }));
           }}
           isLoading={isPreparingDataset || isStartingTraining}
           loadingStatus={datasetPrepStatus}
@@ -1210,10 +1249,21 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
     return acc;
   }, {});
 
-  const canNext1 = !!selectedDataset;
-  const canStart = selectedModels.length > 0 && !!selectedDataset;
+  // Status badge for a dataset's ML Prep readiness — mirrors MLPreparationQueuePage
+  const getReadinessBadge = (dataset) => {
+    if (dataset.ml_prep_status === 'ml_ready')
+      return <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 flex-shrink-0">✓ ML-Ready</span>;
+    if (dataset.ml_prep_status === 'in_progress')
+      return <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700 flex-shrink-0">Labeling {dataset.labeled_count}/{dataset.record_count}</span>;
+    return <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700 flex-shrink-0">Needs Labeling</span>;
+  };
 
-  const STEPS = [{ num: 1, label: 'Dataset' }, { num: 2, label: 'Models' }];
+  const canNext1 = !!selectedDataset;
+  const canNext2 = !!config.targetColumn;
+  const canStart = selectedModels.length > 0 && !!selectedDataset && !!config.targetColumn;
+
+  const STEPS = [{ num: 1, label: 'Dataset' }, { num: 2, label: 'Setup' }, { num: 3, label: 'Models' }];
+  const canAdvanceTo = (num) => num === 2 ? canNext1 : num === 3 ? (canNext1 && canNext2) : true;
 
   return (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4 z-50">
@@ -1235,7 +1285,7 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
           {STEPS.map((s, i) => (
             <div key={s.num} className="flex items-center">
               <button
-                onClick={() => { if (s.num < step || (s.num === 2 && canNext1)) setStep(s.num); }}
+                onClick={() => { if (s.num < step || canAdvanceTo(s.num)) setStep(s.num); }}
                 className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-sm font-medium transition-all ${
                   step === s.num ? 'bg-purple-dim text-purple-primary' : s.num < step ? 'text-purple-primary hover:bg-purple-dim/50 cursor-pointer' : 'text-gray-400 cursor-default'
                 }`}
@@ -1247,7 +1297,7 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                 </span>
                 {s.label}
               </button>
-              {i < 1 && <ChevronRight className="w-3 h-3 text-gray-300 mx-1" />}
+              {i < STEPS.length - 1 && <ChevronRight className="w-3 h-3 text-gray-300 mx-1" />}
             </div>
           ))}
           {selectedModels.length > 0 && (
@@ -1305,13 +1355,19 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                               <Database className={`w-4 h-4 ${isSel ? 'text-purple-primary' : 'text-gray-400'}`} />
                             </div>
                             <div className="flex-1 min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-2 flex-wrap">
                                 <span className="font-syne font-bold text-sm text-black-text truncate">{getCleanName(dataset)}</span>
                                 {dataset.isToday && (
                                   <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-green-100 text-green-700 flex-shrink-0">New</span>
                                 )}
+                                {getReadinessBadge(dataset)}
                               </div>
-                              <div className="text-sm text-gray-muted mt-0.5">{dataset.record_count.toLocaleString()} records · {new Date(dataset.uploaded_at).toLocaleDateString()}</div>
+                              <div className="text-sm text-gray-muted mt-0.5">
+                                {dataset.record_count.toLocaleString()} records · {new Date(dataset.uploaded_at).toLocaleDateString()}
+                                {dataset.active_label_column && (
+                                  <span className="text-gray-400"> · target: {dataset.active_label_column}</span>
+                                )}
+                              </div>
                             </div>
                             {isSel && <CheckCircle className="w-5 h-5 text-purple-primary flex-shrink-0" />}
                           </div>
@@ -1329,8 +1385,92 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
             </div>
           )}
 
-          {/* ─── STEP 2: Model Selection ─── */}
-          {step === 2 && (
+          {/* ─── STEP 2: Setup (target column, split, CV) ─── */}
+          {step === 2 && selectedDataset && (
+            <div className="space-y-4">
+              {/* Dataset summary */}
+              <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-xl text-sm">
+                <Database className="w-3.5 h-3.5 text-purple-primary flex-shrink-0" />
+                <span className="font-medium text-black-text truncate">{getCleanName(selectedDataset)}</span>
+                <span className="text-gray-400 flex-shrink-0">{selectedDataset.record_count} records</span>
+                <button onClick={() => setStep(1)} className="text-purple-primary hover:underline ml-auto flex-shrink-0 text-sm">Change</button>
+              </div>
+
+              {/* ① What to Predict */}
+              <div className="p-4 rounded-xl border border-gray-150 bg-white">
+                <div className="flex items-center gap-2 mb-2">
+                  <span className="w-5 h-5 rounded-full bg-purple-dim text-purple-primary text-[11px] font-bold flex items-center justify-center flex-shrink-0">1</span>
+                  <span className="text-sm font-bold text-black-text">What to Predict</span>
+                </div>
+                {selectedDataset.available_label_columns?.length > 1 ? (
+                  <>
+                    <p className="text-sm text-gray-muted mb-2">This dataset has more than one labeled column. Choose which one to train on:</p>
+                    <div className="space-y-1.5">
+                      {selectedDataset.available_label_columns.map(col => (
+                        <button
+                          key={col.column}
+                          onClick={() => onConfigChange(prev => ({ ...prev, targetColumn: col.column }))}
+                          className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border text-sm text-left transition-colors ${
+                            config.targetColumn === col.column ? 'border-purple-primary bg-purple-primary/5 text-purple-primary font-medium' : 'border-gray-150 hover:border-purple-primary/30'
+                          }`}
+                        >
+                          <span className="font-mono text-xs">{col.column}</span>
+                          <span className="text-gray-400 text-xs flex-shrink-0">{col.labeled_count}/{selectedDataset.record_count} labeled</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                ) : config.targetColumn ? (
+                  <p className="text-sm text-gray-700">
+                    Training will predict <span className="font-mono font-semibold text-purple-primary">{config.targetColumn}</span>.
+                    {selectedDataset.labeled_count < selectedDataset.record_count && (
+                      <span className="block text-amber-600 mt-1">⚠ Only {selectedDataset.labeled_count}/{selectedDataset.record_count} records are labeled on this column — unlabeled rows can't be used for training.</span>
+                    )}
+                  </p>
+                ) : (
+                  <p className="text-sm text-amber-600">⚠ No labeled column found on this dataset yet — label it in Data Preparation before training, or results will be unreliable.</p>
+                )}
+              </div>
+
+              {/* ② How We'll Evaluate It */}
+              <div className="p-4 rounded-xl border border-gray-150 bg-white space-y-4">
+                <div className="flex items-center gap-2">
+                  <span className="w-5 h-5 rounded-full bg-purple-dim text-purple-primary text-[11px] font-bold flex items-center justify-center flex-shrink-0">2</span>
+                  <span className="text-sm font-bold text-black-text">How We'll Evaluate It</span>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-sm text-gray-700">Held-out test split</span>
+                    <span className="text-sm font-semibold text-black-text">{Math.round((1 - config.testSize) * 100)}% train / {Math.round(config.testSize * 100)}% test</span>
+                  </div>
+                  <input
+                    type="range" min="0.1" max="0.4" step="0.05"
+                    value={config.testSize}
+                    onChange={e => onConfigChange(prev => ({ ...prev, testSize: parseFloat(e.target.value) }))}
+                    className="w-full accent-purple-600"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <span className="text-sm text-gray-700">Cross-validation folds</span>
+                    <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-green-100 text-green-700">ALWAYS ON</span>
+                  </div>
+                  <input
+                    type="number" min="3" max="10"
+                    value={config.cvFolds}
+                    onChange={e => onConfigChange(prev => ({ ...prev, cvFolds: Math.max(3, Math.min(10, parseInt(e.target.value) || 5)) }))}
+                    className="w-16 px-2 py-1 text-sm text-center border border-gray-200 rounded-lg"
+                  />
+                </div>
+                <p className="text-sm text-gray-muted">Used internally during training for hyperparameter tuning — independent of the held-out test split above, which measures final performance.</p>
+              </div>
+            </div>
+          )}
+
+          {/* ─── STEP 3: Model Selection ─── */}
+          {step === 3 && (
             <div className="space-y-4">
               {/* Dataset summary */}
               {selectedDataset && (
@@ -1359,6 +1499,13 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                 </button>
               </div>
 
+              {/* Small-dataset hint — soft, transparent, never blocks selection */}
+              {selectedDataset && selectedDataset.record_count < SMALL_DATASET_THRESHOLD && (
+                <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 text-sm text-amber-700">
+                  ⚠ This dataset has {selectedDataset.record_count} records, under the {SMALL_DATASET_THRESHOLD} commonly recommended for data-hungry models (marked ⚡ below) to generalize well. They're still available to select — tree-based and linear models tend to be more reliable on small datasets.
+                </div>
+              )}
+
               {/* Model grid */}
               {Object.entries(modelsByCategory).map(([category, models]) => (
                 <div key={category}>
@@ -1367,16 +1514,25 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                     {models.map(model => {
                       const Icon = model.icon;
                       const isSel = selectedModels.includes(model.id);
+                      const isDataHungry = DATA_HUNGRY_MODEL_IDS.includes(model.id) &&
+                        selectedDataset && selectedDataset.record_count < SMALL_DATASET_THRESHOLD;
                       return (
                         <button
                           key={model.id}
                           onClick={() => onToggleModel(model.id)}
-                          className={`flex items-center gap-2 px-2.5 py-2 rounded-lg border text-left text-sm transition-all ${
+                          title={`Speed: ${model.speed} · Interpretability: ${model.interpretability}`}
+                          className={`flex flex-col gap-1 px-2.5 py-2 rounded-lg border text-left text-sm transition-all ${
                             isSel ? 'border-purple-primary bg-purple-dim' : 'border-gray-100 hover:border-purple-primary/30 hover:bg-gray-50'
                           }`}
                         >
-                          <Icon className={`w-3.5 h-3.5 flex-shrink-0 ${isSel ? 'text-purple-primary' : 'text-gray-400'}`} />
-                          <span className={`font-medium truncate ${isSel ? 'text-purple-primary' : 'text-black-text'}`}>{model.name}</span>
+                          <div className="flex items-center gap-2">
+                            <Icon className={`w-3.5 h-3.5 flex-shrink-0 ${isSel ? 'text-purple-primary' : 'text-gray-400'}`} />
+                            <span className={`font-medium truncate ${isSel ? 'text-purple-primary' : 'text-black-text'}`}>{model.name}</span>
+                            {isDataHungry && <span className="text-amber-500 flex-shrink-0" title="Needs more data to generalize well">⚡</span>}
+                          </div>
+                          <div className={`text-[10px] truncate ${isSel ? 'text-purple-primary/70' : 'text-gray-400'}`}>
+                            {model.speed} · {model.interpretability} interp.
+                          </div>
                         </button>
                       );
                     })}
@@ -1411,8 +1567,8 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
             </button>
           )}
           <div className="flex-1" />
-          {step === 1 ? (
-            <button onClick={() => setStep(2)} disabled={!canNext1}
+          {step < 3 ? (
+            <button onClick={() => setStep(s => s + 1)} disabled={step === 1 ? !canNext1 : !canNext2}
               className="flex items-center gap-1.5 px-5 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-primary/90 text-sm font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
               Next <ChevronRight className="w-4 h-4" />
             </button>
