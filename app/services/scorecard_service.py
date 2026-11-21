@@ -534,9 +534,20 @@ class ClinicalScorecardService:
         """
         try:
             logger.info(f"Generating dynamic scorecard for {model_name}/{version}")
-            
-            # Load model and metadata
-            model = self.minio.load_model(model_name, version)
+
+            # Load model and metadata. Base models (xgboost, logistic_regression, ...)
+            # are saved per-CV-fold (fold_0.pkl, fold_1.pkl, ...) and never write a
+            # combined model.pkl - only ensembles do. Try fold_0..fold_9 first, same
+            # as the prediction path above, before falling back to model.pkl.
+            model = None
+            for fold_id in range(10):
+                try:
+                    model = self.minio.load_model(model_name, version, fold_id=fold_id)
+                    break
+                except Exception:
+                    continue
+            if model is None:
+                model = self.minio.load_model(model_name, version)
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
 

@@ -425,6 +425,7 @@ class DatasetGenerator:
         # Step 7: Compile metadata
         metadata = {
             "generated_at": datetime.utcnow().isoformat(),
+            "batch_id": batch_id,
             "total_samples": len(df),
             "train_samples": len(X_train),
             "test_samples": len(X_test),
