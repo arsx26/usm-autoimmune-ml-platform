@@ -34,7 +34,8 @@ export default function ClinicalScorecardPage() {
   const [generating, setGenerating] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  
+  const [successMessage, setSuccessMessage] = useState(null);
+
   // Patient calculator
   const [patientData, setPatientData] = useState({});
   const [calculatedScore, setCalculatedScore] = useState(null);
@@ -69,6 +70,13 @@ export default function ClinicalScorecardPage() {
     }
   }, []);
 
+  // Auto-dismiss the success banner instead of blocking the page with alert()
+  useEffect(() => {
+    if (!successMessage) return;
+    const timer = setTimeout(() => setSuccessMessage(null), 4000);
+    return () => clearTimeout(timer);
+  }, [successMessage]);
+
   // === LOAD MODELS ===
   const loadModels = async () => {
     setLoading(true);
@@ -92,7 +100,7 @@ export default function ClinicalScorecardPage() {
   // === GENERATE SCORECARD ===
   const handleGenerateScorecard = async () => {
     if (!selectedModelId) {
-      alert('Please select a model first');
+      setError('Please select a model first');
       return;
     }
 
@@ -117,7 +125,7 @@ export default function ClinicalScorecardPage() {
       // Load scorecard data
       await loadScorecardData(result.scorecard_id);
       
-      alert('Scorecard generated successfully!');
+      setSuccessMessage('Scorecard generated successfully!');
       setTab('bin-score'); // Switch to bin-score view
       
     } catch (err) {
@@ -156,7 +164,7 @@ export default function ClinicalScorecardPage() {
   // === CALCULATE PATIENT SCORE ===
   const handleCalculatePatientScore = async () => {
     if (!scorecardId) {
-      alert('Please generate scorecard first');
+      setError('Please generate scorecard first');
       return;
     }
 
@@ -173,7 +181,7 @@ export default function ClinicalScorecardPage() {
   // === EXPORT CSV ===
   const handleExportCSV = async (exportType) => {
     if (!scorecardId) {
-      alert('Please generate scorecard first');
+      setError('Please generate scorecard first');
       return;
     }
 
@@ -190,7 +198,7 @@ export default function ClinicalScorecardPage() {
       document.body.removeChild(a);
       window.URL.revokeObjectURL(url);
       
-      alert(`${exportType} exported successfully!`);
+      setSuccessMessage(`${exportType} exported successfully!`);
       
     } catch (err) {
       console.error('Export failed:', err);
@@ -223,6 +231,22 @@ export default function ClinicalScorecardPage() {
                 <button
                   onClick={() => setError(null)}
                   className="ml-auto text-red-600 hover:text-red-800"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Success Display - non-blocking, auto-dismisses (was a blocking alert()) */}
+          {successMessage && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+                <p className="text-sm text-emerald-700">{successMessage}</p>
+                <button
+                  onClick={() => setSuccessMessage(null)}
+                  className="ml-auto text-emerald-600 hover:text-emerald-800"
                 >
                   <X className="w-4 h-4" />
                 </button>
