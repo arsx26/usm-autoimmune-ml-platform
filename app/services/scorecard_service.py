@@ -493,7 +493,11 @@ class ClinicalScorecardService:
         y_test: Optional[pd.Series] = None,
         binning_method: Union[BinningMethod, str] = BinningMethod.ROLLING_MEAN,
         n_bins: int = 4,
-        use_youden: bool = True
+        min_bin_size: int = 5,
+        threshold_strategy: str = 'youden',
+        min_sensitivity: float = 0.9,
+        min_specificity: float = 0.9,
+        manual_threshold: Optional[float] = None
     ) -> Dict:
         """
         Generate research-grade white-box scorecard with dynamic binning
@@ -514,7 +518,11 @@ class ClinicalScorecardService:
             y_test: Optional test target for validation
             binning_method: Binning strategy (default: rolling_mean)
             n_bins: Target number of bins per feature
-            use_youden: Use Youden Index for optimal threshold
+            min_bin_size: Minimum samples per bin before it's flagged low-confidence
+            threshold_strategy: 'youden', 'sensitivity_first', 'specificity_first', or 'manual'
+            min_sensitivity: Sensitivity floor used by 'sensitivity_first'
+            min_specificity: Specificity floor used by 'specificity_first'
+            manual_threshold: Score cutoff used by 'manual'
         
         Returns:
             Dict containing:
@@ -568,7 +576,11 @@ class ClinicalScorecardService:
             scorecard_gen = ScorecardGenerator(
                 binning_method=binning_method,
                 n_bins=n_bins,
-                use_youden=use_youden
+                min_bin_size=min_bin_size,
+                threshold_strategy=threshold_strategy,
+                min_sensitivity=min_sensitivity,
+                min_specificity=min_specificity,
+                manual_threshold=manual_threshold
             )
 
             # Fit scorecard on training data

@@ -32,33 +32,56 @@ class ScorecardGenerator:
     5. Risk stratification with transparent rules
     """
     
+    THRESHOLD_STRATEGIES = ('youden', 'sensitivity_first', 'specificity_first', 'manual')
+
     def __init__(
         self,
         binning_method: Union[BinningMethod, str] = BinningMethod.ROLLING_MEAN,
         n_bins: int = 4,
         min_bin_size: int = 5,
         base_points: int = 100,
-        use_youden: bool = True
+        threshold_strategy: str = 'youden',
+        min_sensitivity: float = 0.9,
+        min_specificity: float = 0.9,
+        manual_threshold: Optional[float] = None,
+        use_youden: Optional[bool] = None
     ):
         """
         Initialize scorecard generator
-        
+
         Args:
             binning_method: Method for creating feature bins
             n_bins: Target number of bins per feature
             min_bin_size: Minimum samples per bin
             base_points: Base score for scaling (default: 100)
-            use_youden: Use Youden Index for optimal threshold
+            threshold_strategy: One of 'youden' (balance sensitivity+specificity),
+                'sensitivity_first' (meet a sensitivity floor, then maximize specificity),
+                'specificity_first' (meet a specificity floor, then maximize sensitivity),
+                or 'manual' (use manual_threshold directly, skip ROC search)
+            min_sensitivity: Sensitivity floor used by 'sensitivity_first'
+            min_specificity: Specificity floor used by 'specificity_first'
+            manual_threshold: Score cutoff used by 'manual'
+            use_youden: Deprecated bool from before threshold_strategy existed. If given,
+                it overrides threshold_strategy (True -> 'youden', False -> 'median') so
+                scorecards saved before this option was added keep behaving the same way.
         """
         if isinstance(binning_method, str):
             binning_method = BinningMethod(binning_method)
-        
+
         self.binning_method = binning_method
         self.n_bins = n_bins
         self.min_bin_size = min_bin_size
         self.base_points = base_points
-        self.use_youden = use_youden
-        
+
+        if use_youden is not None:
+            threshold_strategy = 'youden' if use_youden else 'median'
+        self.threshold_strategy = threshold_strategy
+        self.min_sensitivity = min_sensitivity
+        self.min_specificity = min_specificity
+        self.manual_threshold = manual_threshold
+        # Kept only so older code (or a stale saved config) reading `use_youden` still works.
+        self.use_youden = (self.threshold_strategy == 'youden')
+
         self.binning_ = None
         self.bin_scores_: Dict[str, Dict[int, float]] = {}
         self.feature_weights_: Dict[str, float] = {}
@@ -119,15 +142,9 @@ class ScorecardGenerator:
         logger.info("Step 5: Calculating training set scores...")
         train_scores = self.score(X_train_filtered)
         
-        # Step 6: Find optimal threshold using Youden Index
-        if self.use_youden:
-            logger.info("Step 6: Optimizing threshold with Youden Index...")
-            self.optimal_threshold_ = self._optimize_threshold_youden(
-                train_scores, y_train
-            )
-        else:
-            # Use median as threshold
-            self.optimal_threshold_ = float(np.median(train_scores))
+        # Step 6: Find optimal threshold using the configured strategy
+        logger.info(f"Step 6: Optimizing threshold ({self.threshold_strategy})...")
+        self.optimal_threshold_ = self._optimize_threshold(train_scores, y_train)
         
         # Step 7: Calculate score statistics
         self.score_stats_ = self._calculate_score_stats(
@@ -468,18 +485,24 @@ class ScorecardGenerator:
         
         return bin_scores
     
-    def _optimize_threshold_youden(
+    def _optimize_threshold(
         self,
         scores: np.ndarray,
         y_true: pd.Series
     ) -> float:
         """
-        Find optimal score threshold using Youden Index
-        
-        Youden's J = Sensitivity + Specificity - 1
-        
-        Maximizes the balance between detecting true positives
-        and avoiding false positives
+        Find the optimal score threshold using the configured threshold_strategy.
+
+        - 'youden': maximize Youden's J = Sensitivity + Specificity - 1 (balanced)
+        - 'sensitivity_first': among thresholds meeting min_sensitivity, pick the
+          one with the best specificity - "catch more true cases" at the cost of
+          more false positives
+        - 'specificity_first': among thresholds meeting min_specificity, pick the
+          one with the best sensitivity - "avoid false alarms", which is the
+          tradeoff the source study itself argues for clinically (false positives
+          risking unnecessary treatment escalation)
+        - 'manual': use manual_threshold directly, no ROC search
+        - 'median': legacy fallback for scorecards saved with use_youden=False
         """
         # Convert target to binary if multi-class
         if y_true.nunique() > 2:
@@ -487,32 +510,78 @@ class ScorecardGenerator:
             y_binary = (y_true >= 1).astype(int).values
         else:
             y_binary = y_true.astype(int).values
-        
-        # Calculate ROC curve
+
+        if self.threshold_strategy == 'manual':
+            threshold = float(self.manual_threshold if self.manual_threshold is not None else np.median(scores))
+            predicted = (scores >= threshold).astype(int)
+            tp = int(np.sum((predicted == 1) & (y_binary == 1)))
+            fn = int(np.sum((predicted == 0) & (y_binary == 1)))
+            tn = int(np.sum((predicted == 0) & (y_binary == 0)))
+            fp = int(np.sum((predicted == 1) & (y_binary == 0)))
+            sensitivity = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+            self.threshold_metrics_ = {
+                'strategy': 'manual',
+                'youden_j': float(sensitivity + specificity - 1),
+                'sensitivity': float(sensitivity),
+                'specificity': float(specificity),
+                'threshold': threshold
+            }
+            logger.info(f"Manual threshold: {threshold:.2f} (Sens={sensitivity:.3f}, Spec={specificity:.3f})")
+            return threshold
+
+        if self.threshold_strategy == 'median':
+            threshold = float(np.median(scores))
+            predicted = (scores >= threshold).astype(int)
+            tp = int(np.sum((predicted == 1) & (y_binary == 1)))
+            fn = int(np.sum((predicted == 0) & (y_binary == 1)))
+            tn = int(np.sum((predicted == 0) & (y_binary == 0)))
+            fp = int(np.sum((predicted == 1) & (y_binary == 0)))
+            sensitivity = tp / (tp + fn) if (tp + fn) > 0 else 0.0
+            specificity = tn / (tn + fp) if (tn + fp) > 0 else 0.0
+            self.threshold_metrics_ = {
+                'strategy': 'median',
+                'youden_j': float(sensitivity + specificity - 1),
+                'sensitivity': float(sensitivity),
+                'specificity': float(specificity),
+                'threshold': threshold
+            }
+            return threshold
+
+        # ROC-search strategies share the same curve
         fpr, tpr, thresholds = roc_curve(y_binary, scores)
-        
-        # Calculate Youden's J for each threshold
-        youden_j = tpr - fpr
-        
-        # Find threshold that maximizes J
-        optimal_idx = np.argmax(youden_j)
-        optimal_threshold = float(thresholds[optimal_idx])
-        
-        # Store metrics
+        specificity_arr = 1 - fpr
+
+        if self.threshold_strategy == 'sensitivity_first':
+            candidates = np.where(tpr >= self.min_sensitivity)[0]
+            idx = int(candidates[np.argmax(specificity_arr[candidates])]) if len(candidates) else int(np.argmax(tpr))
+        elif self.threshold_strategy == 'specificity_first':
+            candidates = np.where(specificity_arr >= self.min_specificity)[0]
+            idx = int(candidates[np.argmax(tpr[candidates])]) if len(candidates) else int(np.argmax(specificity_arr))
+        else:  # 'youden' (default/fallback for any unrecognized value)
+            youden_j = tpr - fpr
+            idx = int(np.argmax(youden_j))
+
+        optimal_threshold = float(thresholds[idx])
+        if not np.isfinite(optimal_threshold):
+            # sklearn's roc_curve inserts a synthetic threshold at +inf for the
+            # "classify no one positive" point - keep that meaning but as a
+            # finite, displayable cutoff just above the highest observed score.
+            optimal_threshold = float(np.max(scores)) + 1.0
+
         self.threshold_metrics_ = {
-            'youden_j': float(youden_j[optimal_idx]),
-            'sensitivity': float(tpr[optimal_idx]),
-            'specificity': float(1 - fpr[optimal_idx]),
+            'strategy': self.threshold_strategy,
+            'youden_j': float(tpr[idx] - fpr[idx]),
+            'sensitivity': float(tpr[idx]),
+            'specificity': float(specificity_arr[idx]),
             'threshold': optimal_threshold
         }
-        
+
         logger.info(
-            f"Youden optimal threshold: {optimal_threshold:.2f} "
-            f"(J={youden_j[optimal_idx]:.3f}, "
-            f"Sens={tpr[optimal_idx]:.3f}, "
-            f"Spec={1-fpr[optimal_idx]:.3f})"
+            f"Optimal threshold ({self.threshold_strategy}): {optimal_threshold:.2f} "
+            f"(J={tpr[idx]-fpr[idx]:.3f}, Sens={tpr[idx]:.3f}, Spec={specificity_arr[idx]:.3f})"
         )
-        
+
         return optimal_threshold
     
     def _calculate_score_stats(
@@ -565,6 +634,10 @@ class ScorecardGenerator:
             'n_bins': self.n_bins,
             'min_bin_size': self.min_bin_size,
             'base_points': self.base_points,
+            'threshold_strategy': self.threshold_strategy,
+            'min_sensitivity': self.min_sensitivity,
+            'min_specificity': self.min_specificity,
+            'manual_threshold': self.manual_threshold,
             'use_youden': self.use_youden,
             'binning': self.binning_.to_dict() if self.binning_ else None,
             'bin_scores': self.bin_scores_,
@@ -576,13 +649,25 @@ class ScorecardGenerator:
     
     @classmethod
     def from_dict(cls, config: Dict) -> 'ScorecardGenerator':
-        """Load scorecard from configuration"""
+        """Load scorecard from configuration.
+
+        threshold_strategy didn't exist on scorecards saved before this option was
+        added - they only have 'use_youden'. Falling back through use_youden keeps
+        those older saved scorecards behaving exactly as before.
+        """
+        threshold_strategy = config.get('threshold_strategy')
+        if threshold_strategy is None:
+            threshold_strategy = 'youden' if config.get('use_youden', True) else 'median'
+
         scorecard = cls(
             binning_method=config['binning_method'],
             n_bins=config['n_bins'],
             min_bin_size=config['min_bin_size'],
             base_points=config['base_points'],
-            use_youden=config['use_youden']
+            threshold_strategy=threshold_strategy,
+            min_sensitivity=config.get('min_sensitivity', 0.9),
+            min_specificity=config.get('min_specificity', 0.9),
+            manual_threshold=config.get('manual_threshold')
         )
         
         if config['binning']:

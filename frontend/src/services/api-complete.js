@@ -597,7 +597,11 @@ export const scorecardAPI = {
       model_id: modelId,
       binning_method: config.binningMethod || 'rolling_mean',
       num_bins: config.numBins || 4,
-      use_youden_optimization: config.useYouden !== false
+      min_bin_size: config.minBinSize || 5,
+      threshold_strategy: config.thresholdStrategy || 'youden',
+      min_sensitivity: config.minSensitivity || 0.9,
+      min_specificity: config.minSpecificity || 0.9,
+      manual_threshold: config.manualThreshold ?? null
     });
     return response.data;
   },

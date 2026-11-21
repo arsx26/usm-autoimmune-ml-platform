@@ -18,7 +18,11 @@ export default function ClinicalScorecardPage() {
   // Generation config
   const [binningMethod, setBinningMethod] = useState('rolling_mean');
   const [numBins, setNumBins] = useState(4);
-  const [useYouden, setUseYouden] = useState(true);
+  const [minBinSize, setMinBinSize] = useState(5);
+  const [thresholdStrategy, setThresholdStrategy] = useState('youden');
+  const [minSensitivity, setMinSensitivity] = useState(0.9);
+  const [minSpecificity, setMinSpecificity] = useState(0.9);
+  const [manualThreshold, setManualThreshold] = useState('');
   
   // Data from backend
   const [binTables, setBinTables] = useState([]);
@@ -99,7 +103,11 @@ export default function ClinicalScorecardPage() {
       const result = await scorecardAPI.generateScorecard(selectedModelId, {
         binningMethod: binningMethod,
         numBins: numBins,
-        useYouden: useYouden
+        minBinSize: minBinSize,
+        thresholdStrategy: thresholdStrategy,
+        minSensitivity: minSensitivity,
+        minSpecificity: minSpecificity,
+        manualThreshold: thresholdStrategy === 'manual' && manualThreshold !== '' ? parseFloat(manualThreshold) : null
       });
       
       setScorecardId(result.scorecard_id);
@@ -320,17 +328,85 @@ export default function ClinicalScorecardPage() {
                     />
                   </div>
 
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={useYouden}
-                      onChange={(e) => setUseYouden(e.target.checked)}
-                      id="youden-checkbox"
-                    />
-                    <label htmlFor="youden-checkbox" className="text-sm text-gray-700 flex items-center gap-2">
-                      Use Youden Index: Optimize threshold statistically (Sensitivity + Specificity - 1)
-                      <Info className="w-4 h-4 text-gray-500" />
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">
+                      Minimum Samples per Bin: <span className="text-indigo-600">{minBinSize}</span>
                     </label>
+                    <input
+                      type="range"
+                      min="3"
+                      max="15"
+                      value={minBinSize}
+                      onChange={(e) => setMinBinSize(parseInt(e.target.value))}
+                      className="w-full"
+                    />
+                    <p className="text-sm text-gray-500 mt-1 flex items-start gap-1.5">
+                      <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                      Bins with fewer samples than this will be flagged as low-confidence in the Bin-Score Tables tab —
+                      the source study itself cautioned that a 4-patient bin produced an unstable, inflated score.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-semibold text-gray-700 mb-1">Threshold Strategy</label>
+                    <select
+                      value={thresholdStrategy}
+                      onChange={(e) => setThresholdStrategy(e.target.value)}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                    >
+                      <option value="youden">Youden Index (balanced sensitivity + specificity)</option>
+                      <option value="sensitivity_first">Prioritize Sensitivity (catch more true cases)</option>
+                      <option value="specificity_first">Prioritize Specificity (fewer false alarms)</option>
+                      <option value="manual">Manual Threshold</option>
+                    </select>
+
+                    {thresholdStrategy === 'sensitivity_first' && (
+                      <div className="mt-2">
+                        <label className="block text-sm text-gray-700 mb-1">
+                          Minimum Sensitivity Floor: <span className="text-indigo-600">{(minSensitivity * 100).toFixed(0)}%</span>
+                        </label>
+                        <input
+                          type="range" min="0.5" max="0.99" step="0.01"
+                          value={minSensitivity}
+                          onChange={(e) => setMinSensitivity(parseFloat(e.target.value))}
+                          className="w-full"
+                        />
+                        <p className="text-sm text-gray-500 mt-1">Among thresholds meeting this sensitivity, the one with the best specificity is picked.</p>
+                      </div>
+                    )}
+
+                    {thresholdStrategy === 'specificity_first' && (
+                      <div className="mt-2">
+                        <label className="block text-sm text-gray-700 mb-1">
+                          Minimum Specificity Floor: <span className="text-indigo-600">{(minSpecificity * 100).toFixed(0)}%</span>
+                        </label>
+                        <input
+                          type="range" min="0.5" max="0.99" step="0.01"
+                          value={minSpecificity}
+                          onChange={(e) => setMinSpecificity(parseFloat(e.target.value))}
+                          className="w-full"
+                        />
+                        <p className="text-sm text-gray-500 mt-1">Among thresholds meeting this specificity, the one with the best sensitivity is picked — avoids false-positive-driven overtreatment.</p>
+                      </div>
+                    )}
+
+                    {thresholdStrategy === 'manual' && (
+                      <div className="mt-2">
+                        <label className="block text-sm text-gray-700 mb-1">Score Cutoff</label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          placeholder="e.g. 50"
+                          value={manualThreshold}
+                          onChange={(e) => setManualThreshold(e.target.value)}
+                          className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm"
+                        />
+                        <p className="text-sm text-gray-500 mt-1 flex items-start gap-1.5">
+                          <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
+                          Patients scoring at or above this value are classified High Risk. Leave blank to use the median training score.
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   <button
@@ -406,8 +482,20 @@ export default function ClinicalScorecardPage() {
                             </thead>
                             <tbody>
                               {selectedBinTable.bins.map((bin, idx) => (
-                                <tr key={idx} className="border-b border-gray-200 hover:bg-gray-50">
-                                  <td className="px-4 py-2">{bin.range_label}</td>
+                                <tr key={idx} className={`border-b border-gray-200 hover:bg-gray-50 ${bin.low_confidence ? 'bg-amber-50' : ''}`}>
+                                  <td className="px-4 py-2">
+                                    <div className="flex items-center gap-1.5">
+                                      {bin.range_label}
+                                      {bin.low_confidence && (
+                                        <span
+                                          title="Small sample — this bin's score may be unstable, interpret cautiously"
+                                          className="inline-flex items-center gap-1 text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-700"
+                                        >
+                                          <AlertCircle className="w-3 h-3" /> Low confidence
+                                        </span>
+                                      )}
+                                    </div>
+                                  </td>
                                   <td className="px-4 py-2 text-right font-semibold text-indigo-600">
                                     {bin.score.toFixed(2)}
                                   </td>
@@ -441,14 +529,26 @@ export default function ClinicalScorecardPage() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-4">
+                      <div className="col-span-2 flex items-center gap-2 text-sm text-gray-600">
+                        Strategy used:
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700">
+                          {{
+                            youden: 'Youden Index (balanced)',
+                            sensitivity_first: 'Prioritize Sensitivity',
+                            specificity_first: 'Prioritize Specificity',
+                            manual: 'Manual Threshold',
+                            median: 'Median (legacy)'
+                          }[riskStratification.threshold_strategy] || riskStratification.threshold_strategy || 'Youden Index (balanced)'}
+                        </span>
+                      </div>
                       <div className="p-4 bg-indigo-50 rounded-lg">
-                        <p className="text-sm text-gray-600">Optimal Threshold (Youden)</p>
+                        <p className="text-sm text-gray-600">Optimal Threshold</p>
                         <p className="text-2xl font-bold text-indigo-600">
                           {riskStratification.threshold?.toFixed(2)}
                         </p>
                       </div>
                       <div className="p-4 bg-emerald-50 rounded-lg">
-                        <p className="text-sm text-gray-600">Youden Index</p>
+                        <p className="text-sm text-gray-600">Youden's J at this threshold</p>
                         <p className="text-2xl font-bold text-emerald-600">
                           {riskStratification.youden_index?.toFixed(4)}
                         </p>

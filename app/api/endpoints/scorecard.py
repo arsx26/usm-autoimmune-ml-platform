@@ -80,7 +80,12 @@ class DynamicScorecardRequest(BaseModel):
     model_id: str = Field(..., description="Training job ID (model_id from models/list)")
     binning_method: str = Field(default="rolling_mean", description="Dynamic binning strategy")
     num_bins: int = Field(default=4, description="Target number of bins per feature")
-    use_youden_optimization: bool = Field(default=True, description="Use Youden Index for optimal threshold")
+    min_bin_size: int = Field(default=5, ge=2, le=20, description="Minimum samples required per bin before it's flagged as low-confidence")
+    use_youden_optimization: bool = Field(default=True, description="Deprecated - use threshold_strategy instead. Kept so older callers still work: True maps to 'youden', False to 'median'.")
+    threshold_strategy: Optional[str] = Field(default=None, description="'youden', 'sensitivity_first', 'specificity_first', or 'manual'. Overrides use_youden_optimization when set.")
+    min_sensitivity: float = Field(default=0.9, ge=0.5, le=0.99, description="Sensitivity floor used by 'sensitivity_first'")
+    min_specificity: float = Field(default=0.9, ge=0.5, le=0.99, description="Specificity floor used by 'specificity_first'")
+    manual_threshold: Optional[float] = Field(default=None, description="Score cutoff used by 'manual'")
 
 
 class DynamicScorecardResponse(BaseModel):
@@ -178,12 +183,23 @@ def _decode_scorecard_id(scorecard_id: str):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid scorecard_id: {scorecard_id}")
 
 
-def _group_bin_tables(flat_records: List[Dict], feature_name: Optional[str] = None) -> List[Dict]:
+def _group_bin_tables(
+    flat_records: List[Dict],
+    feature_name: Optional[str] = None,
+    min_bin_size: Optional[int] = None
+) -> List[Dict]:
     """
     Group the service's flat Feature/Bin/Score/Count/Percentage rows (one row per
     feature-bin) into the {feature, bins: [{range_label, score, count, proportion}]}
     shape ClinicalScorecardPage.jsx actually reads. Percentage is stored 0-100;
     the frontend multiplies proportion by 100, so it's rescaled to 0-1 here.
+
+    The rolling-mean binning algorithm uses min_bin_size only to size its search
+    window, not as a hard floor on the final bin population (same as the paper's
+    algorithm) - so a bin can still end up with fewer samples than requested.
+    When min_bin_size is known, flag any such bin as low_confidence so the
+    frontend can surface the same caution the paper gives its own sparse C3 bin
+    (Section 4.5) instead of presenting every bin's score as equally trustworthy.
     """
     grouped: Dict[str, List[Dict]] = {}
     order: List[str] = []
@@ -194,11 +210,13 @@ def _group_bin_tables(flat_records: List[Dict], feature_name: Optional[str] = No
         if feat not in grouped:
             grouped[feat] = []
             order.append(feat)
+        count = row.get("Count")
         grouped[feat].append({
             "range_label": row.get("Bin"),
             "score": row.get("Score"),
-            "count": row.get("Count"),
-            "proportion": (row.get("Percentage") or 0.0) / 100.0
+            "count": count,
+            "proportion": (row.get("Percentage") or 0.0) / 100.0,
+            "low_confidence": bool(min_bin_size is not None and count is not None and count < min_bin_size)
         })
     return [{"feature": feat, "bins": grouped[feat]} for feat in order]
 
@@ -469,6 +487,10 @@ async def generate_dynamic_scorecard_route(
         job, model_name, version = _resolve_model_id_to_minio(db, request.model_id)
         dataset_result = _regenerate_dataset_for_job(db, job)
 
+        threshold_strategy = request.threshold_strategy
+        if threshold_strategy is None:
+            threshold_strategy = 'youden' if request.use_youden_optimization else 'median'
+
         scorecard_service = ClinicalScorecardService(db)
         result = scorecard_service.generate_dynamic_scorecard(
             model_name=model_name,
@@ -479,11 +501,15 @@ async def generate_dynamic_scorecard_route(
             y_test=dataset_result.get("y_test"),
             binning_method=request.binning_method,
             n_bins=request.num_bins,
-            use_youden=request.use_youden_optimization
+            min_bin_size=request.min_bin_size,
+            threshold_strategy=threshold_strategy,
+            min_sensitivity=request.min_sensitivity,
+            min_specificity=request.min_specificity,
+            manual_threshold=request.manual_threshold
         )
 
         scorecard_id = _encode_scorecard_id(model_name, version)
-        bin_tables = _group_bin_tables(result["bin_tables"])
+        bin_tables = _group_bin_tables(result["bin_tables"], min_bin_size=request.min_bin_size)
 
         return DynamicScorecardResponse(
             scorecard_id=scorecard_id,
@@ -513,7 +539,8 @@ async def get_scorecard_bin_tables(
         model_name, version = _decode_scorecard_id(scorecard_id)
         scorecard_service = ClinicalScorecardService(db)
         scorecard_config = scorecard_service._load_scorecard_json(model_name, version)
-        return _group_bin_tables(scorecard_config["bin_tables"], feature_name)
+        saved_min_bin_size = (scorecard_config.get("scorecard_config") or {}).get("min_bin_size")
+        return _group_bin_tables(scorecard_config["bin_tables"], feature_name, min_bin_size=saved_min_bin_size)
 
     except HTTPException:
         raise
@@ -541,6 +568,7 @@ async def get_scorecard_risk_stratification(
 
         return {
             "threshold": threshold_metrics.get("threshold", scorecard_config.get("optimal_threshold")),
+            "threshold_strategy": threshold_metrics.get("strategy", (scorecard_config.get("scorecard_config") or {}).get("threshold_strategy")),
             "youden_index": threshold_metrics.get("youden_j"),
             "sensitivity": threshold_metrics.get("sensitivity"),
             "specificity": threshold_metrics.get("specificity"),
