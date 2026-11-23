@@ -104,6 +104,8 @@ export default function TrainingJobsPage() {
   const [historyPage, setHistoryPage] = useState(1);
   const SESSIONS_PER_PAGE = 5;
   const [historySearch, setHistorySearch] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState('all'); // all | completed | running | failed
+  const [historyDateFilter, setHistoryDateFilter] = useState('all'); // all | today | 7d | 30d
   // History ensemble state
   const [historyEnsembleSession, setHistoryEnsembleSession] = useState(null);
   const [historyEnsembleLoading, setHistoryEnsembleLoading] = useState(false);
@@ -606,7 +608,7 @@ export default function TrainingJobsPage() {
       <div className="flex-1 flex flex-col" style={{ background: '#FFFFFF' }}>
       <PageHeader title="Training Jobs" subtitle="Training" user={user} />
       <ModelingStepsNav />
-      <div className="min-h-screen flex flex-col" style={{ zoom: 0.75, background: '#FFFFFF' }}>
+      <div className="min-h-screen flex flex-col" style={{ zoom: 0.85, background: '#FFFFFF' }}>
 
         {/* Stats Bar */}
         {activeRun && (
@@ -626,10 +628,22 @@ export default function TrainingJobsPage() {
             
             {/* Active Training Run */}
             {activeRun && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+              <div
+                className="bg-white/80 backdrop-blur-sm border rounded-2xl p-6 relative overflow-hidden"
+                style={{ borderColor: 'rgba(124,58,237,0.25)', boxShadow: '0 0 0 1px rgba(124,58,237,0.06), 0 8px 24px rgba(124,58,237,0.08)' }}
+              >
+                {/* Prominent accent strip marking this as the active focus of the page */}
+                <div className="absolute top-0 left-0 right-0 h-1" style={{ background: 'linear-gradient(90deg, #A855F7, #7C3AED, #3B82F6)' }} />
                 <div className="flex items-center justify-between mb-5">
                   <div>
-                    <h2 className="font-syne text-base font-bold text-black-text">{activeRun.name}</h2>
+                    <div className="flex items-center gap-2">
+                      <span className="relative flex h-2.5 w-2.5">
+                        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-purple-primary opacity-75" />
+                        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-purple-primary" />
+                      </span>
+                      <span className="text-[11px] font-bold tracking-wide uppercase text-purple-primary">Live</span>
+                      <h2 className="font-syne text-base font-bold text-black-text">{activeRun.name}</h2>
+                    </div>
                     <p className="text-sm text-gray-muted mt-1">
                       Started: {new Date(activeRun.startedAt).toLocaleString()}
                     </p>
@@ -749,6 +763,38 @@ export default function TrainingJobsPage() {
                   Refresh
                 </button>
               </div>
+              {/* Quick status overview — also doubles as a filter */}
+              <div className="flex items-center gap-2 mb-3 flex-wrap">
+                {[
+                  { key: 'all', label: 'All', active: 'bg-purple-primary text-white', idle: 'bg-gray-100 text-gray-600 hover:bg-gray-200' },
+                  { key: 'completed', label: 'Completed', active: 'bg-green text-white', idle: 'bg-green-dim text-green hover:bg-green-100' },
+                  { key: 'running', label: 'Running', active: 'bg-amber text-white', idle: 'bg-amber-dim text-amber hover:bg-amber-100' },
+                  { key: 'failed', label: 'Failed', active: 'bg-red-500 text-white', idle: 'bg-red-50 text-red-500 hover:bg-red-100' },
+                ].map(({ key, label, active, idle }) => {
+                  const count = key === 'all' ? trainingHistory.length : trainingHistory.filter(j => j.status === key).length;
+                  const isActive = historyStatusFilter === key;
+                  return (
+                    <button
+                      key={key}
+                      onClick={() => { setHistoryStatusFilter(key); setHistoryPage(1); }}
+                      className={`px-3 py-1.5 rounded-full text-xs font-semibold transition-colors ${isActive ? active : idle}`}
+                    >
+                      {label} <span className="opacity-70">({count})</span>
+                    </button>
+                  );
+                })}
+                <select
+                  value={historyDateFilter}
+                  onChange={e => { setHistoryDateFilter(e.target.value); setHistoryPage(1); }}
+                  className="ml-auto px-3 py-1.5 rounded-full text-xs font-semibold bg-gray-100 text-gray-600 border-none focus:outline-none focus:ring-2 focus:ring-purple-primary/30 cursor-pointer"
+                >
+                  <option value="all">All time</option>
+                  <option value="today">Today</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                </select>
+              </div>
+
               {/* Search bar */}
               <div className="relative mb-4">
                 <input
@@ -776,9 +822,24 @@ export default function TrainingJobsPage() {
                 // persisted batch_id, so history doesn't just show a raw job UUID.
                 const batchIdToName = new Map(availableDatasets.map(d => [d.batch_id, d.original_filename]));
 
+                // Apply status + date-range filters before grouping into sessions
+                let filteredJobs = trainingHistory;
+                if (historyStatusFilter !== 'all') {
+                  filteredJobs = filteredJobs.filter(j => j.status === historyStatusFilter);
+                }
+                if (historyDateFilter !== 'all') {
+                  const cutoff = new Date();
+                  if (historyDateFilter === 'today') {
+                    cutoff.setHours(0, 0, 0, 0);
+                  } else {
+                    cutoff.setDate(cutoff.getDate() - { '7d': 7, '30d': 30 }[historyDateFilter]);
+                  }
+                  filteredJobs = filteredJobs.filter(j => new Date(j.created_at) >= cutoff);
+                }
+
                 // ── Group jobs into sessions by dataset_id ──
                 const sessionsMap = new Map();
-                trainingHistory.forEach(job => {
+                filteredJobs.forEach(job => {
                   const key = job.dataset_id || `no-dataset-${new Date(job.created_at).toDateString()}`;
                   if (!sessionsMap.has(key)) sessionsMap.set(key, []);
                   sessionsMap.get(key).push(job);
@@ -820,8 +881,10 @@ export default function TrainingJobsPage() {
 
                 return (
                   <div className="space-y-3">
-                    {sessions.length === 0 && historySearch && (
-                      <p className="text-center py-6 text-sm text-gray-400">No runs match "{historySearch}"</p>
+                    {sessions.length === 0 && (historySearch || historyStatusFilter !== 'all' || historyDateFilter !== 'all') && (
+                      <p className="text-center py-6 text-sm text-gray-400">
+                        {historySearch ? `No runs match "${historySearch}"` : 'No runs match these filters'}
+                      </p>
                     )}
                     {pagedSessions.map((session, si) => {
                       const isOpen = expandedSessions.has(session.key) || (si === 0 && expandedSessions.has('session-0'));
@@ -1821,6 +1884,32 @@ function HistoryJobCard({ job, isExpanded, onToggle }) {
 
       {isExpanded && (
         <div className="px-4 py-3 border-t border-gray-100 bg-gray-50/50">
+          {/* Performance chart — only the metrics this job actually has */}
+          {(() => {
+            const metrics = [
+              { label: 'CV AUC (OOF)', value: job.oof_auc, color: '#7C3AED' },
+              { label: 'Test AUC', value: job.test_auc, color: '#3B82F6' },
+              { label: 'Test F1', value: job.test_f1, color: '#0D9488' },
+            ].filter(m => m.value != null);
+            if (metrics.length === 0) return null;
+            return (
+              <div className="mb-3 space-y-1.5">
+                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Performance</div>
+                {metrics.map(m => (
+                  <div key={m.label} className="flex items-center gap-3">
+                    <div className="w-24 flex-shrink-0 text-[11px] text-gray-500">{m.label}</div>
+                    <div className="flex-1 h-2 rounded-full bg-gray-200/70 overflow-hidden">
+                      <div
+                        className="h-full rounded-full"
+                        style={{ width: `${Math.min(100, Math.max(0, m.value * 100))}%`, background: m.color }}
+                      />
+                    </div>
+                    <div className="w-12 flex-shrink-0 text-right text-[11px] font-bold text-gray-700">{m.value.toFixed(3)}</div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
             <div className="bg-white rounded-lg px-3 py-2 border border-gray-100">
               <div className="text-[11px] text-gray-400 mb-0.5">Job ID</div>
