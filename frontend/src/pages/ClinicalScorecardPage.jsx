@@ -82,12 +82,17 @@ export default function ClinicalScorecardPage() {
     setLoading(true);
     try {
       const modelList = await trainingAPI.getModels(100);
-      const normalized = (modelList.models || []).map(m => ({
-        id: m.model_id,
-        name: m.model_name,
-        auc: m.test_auc ?? m.oof_auc,
-        trainedAt: m.trained_at
-      }));
+      // Only promoted models can be used for patient-facing scoring — a
+      // model still being evaluated in Registry/Comparison isn't ready
+      // for clinical use yet.
+      const normalized = (modelList.models || [])
+        .filter(m => m.is_promoted)
+        .map(m => ({
+          id: m.model_id,
+          name: m.model_name,
+          auc: m.test_auc ?? m.oof_auc,
+          trainedAt: m.trained_at
+        }));
       setModels(normalized);
     } catch (err) {
       console.error('Failed to load models:', err);
@@ -264,7 +269,7 @@ export default function ClinicalScorecardPage() {
                   value={selectedModelId || ''}
                   onChange={(e) => setSelectedModelId(e.target.value)}
                   className="w-full mt-1 rounded-lg border border-gray-300 px-3 py-2 text-sm"
-                  disabled={loading}
+                  disabled={loading || models.length === 0}
                 >
                   <option value="">-- Select a trained model --</option>
                   {models.map(model => (
@@ -273,6 +278,11 @@ export default function ClinicalScorecardPage() {
                     </option>
                   ))}
                 </select>
+                {!loading && models.length === 0 && (
+                  <p className="text-sm text-amber-600 mt-1.5">
+                    No promoted models yet — promote one in the <a href="/models" className="underline font-medium">Model Registry</a> first.
+                  </p>
+                )}
               </div>
               <div>
                 {scorecardGenerated ? (

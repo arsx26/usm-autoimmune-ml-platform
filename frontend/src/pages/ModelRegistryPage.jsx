@@ -9,7 +9,6 @@ import {
   CheckCircle,
   AlertCircle,
   RefreshCw,
-  Download,
   Eye,
   BarChart3,
   Sparkles,
@@ -124,7 +123,9 @@ export default function ModelRegistryPage() {
         version: model.version || 'v1.0',
         algorithm: model.algorithm || extractAlgorithm(model.model_name),
         modelType: model.model_type, // 'base_model' or 'ensemble'
-        status: 'promoted', // All models in registry are completed
+        status: model.is_promoted ? 'promoted' : 'draft',
+        isPromoted: model.is_promoted || false,
+        promotedAt: model.promoted_at || null,
         // Use test_auc if available, otherwise oof_auc
         accuracy: model.test_auc ? (model.test_auc * 100).toFixed(1) : 
                   model.oof_auc ? (model.oof_auc * 100).toFixed(1) : 'N/A',
@@ -181,6 +182,25 @@ export default function ModelRegistryPage() {
     } catch (err) {
       console.error('Error fetching model metrics:', err);
       alert(`Failed to load detailed metrics: ${err.message}`);
+    }
+  };
+
+  // Promote/demote — gates whether this model is selectable in
+  // Batch Prediction / Patient Scoring, not just a catalog label
+  const handleTogglePromotion = async (model) => {
+    try {
+      if (model.isPromoted) {
+        await mlAPI.demoteModel(model.id);
+      } else {
+        await mlAPI.promoteModel(model.id);
+      }
+      setModels(prev => prev.map(m => m.id === model.id
+        ? { ...m, isPromoted: !m.isPromoted, status: !m.isPromoted ? 'promoted' : 'draft' }
+        : m
+      ));
+    } catch (err) {
+      console.error('Error toggling promotion:', err);
+      alert(`Failed to update promotion status: ${err.message}`);
     }
   };
 
@@ -405,6 +425,7 @@ export default function ModelRegistryPage() {
                         model={model}
                         allModels={models}
                         onViewMetrics={fetchModelMetrics}
+                        onTogglePromotion={handleTogglePromotion}
                         trainingJob={findTrainingJob(model.algorithm)}
                         onClickTraining={() => navigate('/training')}
                         isExpanded={expandedModels.has(model.id)}
@@ -448,9 +469,10 @@ export default function ModelRegistryPage() {
 
       {/* Model Details Modal */}
       {selectedModel && modelMetrics && (
-        <ModelMetricsModal 
+        <ModelMetricsModal
           model={models.find(m => m.id === selectedModel)}
           metrics={modelMetrics}
+          onTogglePromotion={handleTogglePromotion}
           onClose={() => {
             setSelectedModel(null);
             setModelMetrics(null);
@@ -517,7 +539,7 @@ const algorithmInfo = {
 };
 
 // Model Row Component — one table row, expands into a detail row on click
-function ModelRow({ model, allModels, onViewMetrics, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
+function ModelRow({ model, allModels, onViewMetrics, onTogglePromotion, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
   const isEnsemble = model.modelType === 'ensemble';
   const isTraining = trainingJob && (trainingJob.status === 'queued' || trainingJob.status === 'running');
   const statusConfig = {
@@ -603,30 +625,54 @@ function ModelRow({ model, allModels, onViewMetrics, trainingJob, onClickTrainin
       {isExpanded && !isTraining && (
         <tr className="border-b border-gray-100 last:border-0 bg-gray-50/50">
           <td colSpan={6} className="px-4 py-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
-              {[
-                { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : null },
-                { label: 'Test AUC', value: model.test_auc !== 'N/A' ? `${model.test_auc}%` : null },
-                { label: 'Accuracy', value: model.accuracy !== 'N/A' ? `${model.accuracy}%` : null },
-                { label: 'Precision', value: model.precision !== 'N/A' ? model.precision + '%' : null },
-                { label: 'Recall',    value: model.recall !== 'N/A' ? model.recall + '%' : null },
-                { label: 'F1 Score',  value: model.f1Score !== 'N/A' ? model.f1Score + '%' : null },
-              ].filter(m => m.value != null).map(({ label, value }) => (
-                <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
-                  <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
-                  <div className="text-sm font-bold text-black-text">{value}</div>
+            {/* Performance chart — same fixed-category bar pattern used on Training Jobs */}
+            {(() => {
+              const metrics = [
+                { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? parseFloat(model.oof_auc) : null, color: '#7C3AED' },
+                { label: 'Test AUC', value: model.test_auc !== 'N/A' ? parseFloat(model.test_auc) : null, color: '#3B82F6' },
+                { label: 'Accuracy', value: model.accuracy !== 'N/A' ? parseFloat(model.accuracy) : null, color: '#0D9488' },
+              ].filter(m => m.value != null);
+              if (metrics.length === 0) return null;
+              return (
+                <div className="mb-3 space-y-1.5">
+                  <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Performance</div>
+                  {metrics.map(m => (
+                    <div key={m.label} className="flex items-center gap-3">
+                      <div className="w-24 flex-shrink-0 text-[11px] text-gray-500">{m.label}</div>
+                      <div className="flex-1 h-2 rounded-full bg-gray-200/70 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.min(100, Math.max(0, m.value))}%`, background: m.color }}
+                        />
+                      </div>
+                      <div className="w-12 flex-shrink-0 text-right text-[11px] font-bold text-gray-700">{m.value.toFixed(1)}%</div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              );
+            })()}
             <div className="flex items-center justify-between text-sm text-gray-400">
               <span>{model.samples || '—'} samples · {model.features || '—'} features</span>
-              <button
-                onClick={() => onViewMetrics(model.id)}
-                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-purple-primary text-white text-sm hover:bg-purple-primary/90 transition-colors"
-              >
-                <Eye className="w-3 h-3" />
-                Full Metrics
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => onTogglePromotion(model)}
+                  className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-sm font-medium transition-colors ${
+                    model.isPromoted
+                      ? 'border border-gray-200 bg-white text-gray-500 hover:bg-gray-50'
+                      : 'bg-green text-white hover:shadow-lg'
+                  }`}
+                >
+                  <CheckCircle className="w-3 h-3" />
+                  {model.isPromoted ? 'Demote' : 'Promote'}
+                </button>
+                <button
+                  onClick={() => onViewMetrics(model.id)}
+                  className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-purple-primary text-white text-sm hover:bg-purple-primary/90 transition-colors"
+                >
+                  <Eye className="w-3 h-3" />
+                  Full Metrics
+                </button>
+              </div>
             </div>
           </td>
         </tr>
@@ -636,7 +682,7 @@ function ModelRow({ model, allModels, onViewMetrics, trainingJob, onClickTrainin
 }
 
 // Model Metrics Modal
-function ModelMetricsModal({ model, metrics, onClose }) {
+function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
   if (!model || !metrics) return null;
 
   return (
@@ -721,29 +767,23 @@ function ModelMetricsModal({ model, metrics, onClose }) {
               <div className="flex gap-3 pt-4 border-t">
                 <Tooltip.Root>
                   <Tooltip.Trigger asChild>
-                    <button className="flex-1 px-4 py-2.5 rounded-lg border border-purple-primary/20 bg-white text-purple-primary hover:bg-purple-dim transition-colors font-medium">
-                      <Download className="w-4 h-4 inline mr-2" />
-                      Export Model
+                    <button
+                      onClick={() => onTogglePromotion(model)}
+                      className={`flex-1 px-4 py-2.5 rounded-lg font-medium transition-all ${
+                        model.isPromoted
+                          ? 'border border-gray-200 bg-white text-gray-600 hover:bg-gray-50'
+                          : 'bg-green text-white hover:shadow-lg'
+                      }`}
+                    >
+                      <CheckCircle className="w-4 h-4 inline mr-2" />
+                      {model.isPromoted ? 'Demote' : 'Promote'}
                     </button>
                   </Tooltip.Trigger>
                   <Tooltip.Portal>
                     <Tooltip.Content className="px-2.5 py-1.5 bg-gray-900 text-white text-sm rounded shadow-lg" sideOffset={5}>
-                      Download model artifacts
-                      <Tooltip.Arrow className="fill-gray-900" />
-                    </Tooltip.Content>
-                  </Tooltip.Portal>
-                </Tooltip.Root>
-
-                <Tooltip.Root>
-                  <Tooltip.Trigger asChild>
-                    <button className="flex-1 px-4 py-2.5 rounded-lg bg-purple-primary text-white hover:shadow-lg transition-all font-medium">
-                      <Zap className="w-4 h-4 inline mr-2" />
-                      Deploy Model
-                    </button>
-                  </Tooltip.Trigger>
-                  <Tooltip.Portal>
-                    <Tooltip.Content className="px-2.5 py-1.5 bg-gray-900 text-white text-sm rounded shadow-lg" sideOffset={5}>
-                      Deploy to production
+                      {model.isPromoted
+                        ? 'Remove from Batch Prediction / Patient Scoring selection'
+                        : 'Make selectable in Batch Prediction / Patient Scoring'}
                       <Tooltip.Arrow className="fill-gray-900" />
                     </Tooltip.Content>
                   </Tooltip.Portal>

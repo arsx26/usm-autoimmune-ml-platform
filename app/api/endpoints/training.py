@@ -26,7 +26,7 @@ from app.schemas.training import (
     EnsembleTrainingRequest, EnsembleTrainingResponse,
     FullPipelineTrainingRequest, FullPipelineTrainingResponse,
     TrainingJobStatus, TrainingStatus,
-    ModelListResponse, TrainedModelInfo,
+    ModelListResponse, TrainedModelInfo, ModelPromotionResponse,
     ModelEvaluationRequest, ModelEvaluationResponse,
     ModelComparisonRequest, ModelComparisonResponse,
     TrainingHistoryResponse, TrainingHistoryItem
@@ -1792,7 +1792,9 @@ async def list_trained_models(
                     feature_names=feature_names_list,
                     base_model_ids=result.get('base_model_job_ids') or job.params.get('base_model_jobs', []) or [],
                     in_ensemble=(model_type_str == 'ensemble'),
-                    meta_learner_type=result.get('meta_learner_type') if model_type_str == 'ensemble' else None
+                    meta_learner_type=result.get('meta_learner_type') if model_type_str == 'ensemble' else None,
+                    is_promoted=bool(job.is_promoted),
+                    promoted_at=job.promoted_at
                 )
                 models.append(model_info)
             except Exception as e:
@@ -1810,6 +1812,50 @@ async def list_trained_models(
             models=[],
             total_count=0
         )
+
+
+def _get_promotable_job(job_id: str, current_user: User, db: Session) -> TrainingJob:
+    """Shared lookup/validation for the promote and demote endpoints."""
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if not getattr(current_user, 'is_admin', False) and job.user_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Not authorized to modify this model")
+    if job.job_type not in (JobType.BASE_MODEL, JobType.ENSEMBLE) or job.status != JobStatus.COMPLETED:
+        raise HTTPException(status_code=400, detail="Only completed base models or ensembles can be promoted")
+    return job
+
+
+@router.post("/models/{model_id}/promote", response_model=ModelPromotionResponse)
+async def promote_model(
+    model_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """
+    Promote a completed model, making it selectable in clinical-facing
+    pages (Batch Prediction, Patient Scoring). Does not affect its
+    visibility in Registry, Comparison or Explainability.
+    """
+    job = _get_promotable_job(model_id, current_user, db)
+    job.is_promoted = True
+    job.promoted_at = datetime.utcnow()
+    db.commit()
+    return ModelPromotionResponse(model_id=job.job_id, is_promoted=True, promoted_at=job.promoted_at)
+
+
+@router.post("/models/{model_id}/demote", response_model=ModelPromotionResponse)
+async def demote_model(
+    model_id: str,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    """Revoke a model's promotion, removing it from clinical-facing selection."""
+    job = _get_promotable_job(model_id, current_user, db)
+    job.is_promoted = False
+    job.promoted_at = None
+    db.commit()
+    return ModelPromotionResponse(model_id=job.job_id, is_promoted=False, promoted_at=None)
 
 
 @router.get("/datasets/available")

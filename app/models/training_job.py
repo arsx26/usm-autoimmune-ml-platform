@@ -2,7 +2,7 @@
 Training Job Model
 Persistent storage for ML training jobs to survive restarts
 """
-from sqlalchemy import Column, String, Text, DateTime, Float, Integer, JSON, Enum as SQLEnum, ForeignKey
+from sqlalchemy import Column, String, Text, DateTime, Float, Integer, Boolean, JSON, Enum as SQLEnum, ForeignKey
 from sqlalchemy.orm import relationship
 from datetime import datetime
 import enum
@@ -72,6 +72,11 @@ class TrainingJob(Base):
     test_auc = Column(Float, nullable=True)
     test_f1 = Column(Float, nullable=True)
     training_time_seconds = Column(Float, nullable=True)
-    
+
+    # Promotion — gates whether this model can be selected in clinical-facing
+    # pages (Batch Prediction, Patient Scoring), not just the research/modeling ones
+    is_promoted = Column(Boolean, nullable=False, default=False)
+    promoted_at = Column(DateTime, nullable=True)
+
     def __repr__(self):
         return f"<TrainingJob {self.job_id} - {self.job_type} - {self.status}>"

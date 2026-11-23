@@ -190,12 +190,21 @@ class TrainedModelInfo(BaseModel):
     base_model_ids: Optional[List[str]] = None  # ensemble only: job_ids of its base learners
     in_ensemble: Optional[bool] = None
     meta_learner_type: Optional[str] = None  # ensemble only: which meta-learner combined the base models
+    is_promoted: bool = False  # gates selection in clinical-facing pages (Batch Prediction, Patient Scoring)
+    promoted_at: Optional[datetime] = None
 
 
 class ModelListResponse(BaseModel):
     """List of all trained models"""
     models: List[TrainedModelInfo]
     total_count: int
+
+
+class ModelPromotionResponse(BaseModel):
+    """Response from promoting/demoting a model"""
+    model_id: str
+    is_promoted: bool
+    promoted_at: Optional[datetime] = None
 
 
 # ===== Evaluation =====

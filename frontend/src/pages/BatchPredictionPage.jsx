@@ -54,15 +54,20 @@ export default function BatchPredictionPage() {
   const fetchModels = async () => {
     try {
       const data = await mlAPI.getModels();
-      const availableModels = (data.models || []).map(model => ({
-        id: model.model_id,
-        name: model.model_name,
-        algorithm: model.algorithm || extractAlgorithm(model.model_name),
-        accuracy: model.test_accuracy != null ? (model.test_accuracy * 100).toFixed(2) :
-                  model.test_auc != null ? (model.test_auc * 100).toFixed(2) : 'N/A',
-        modelType: model.model_type,
-        trainedDate: model.trained_at ? new Date(model.trained_at).toLocaleDateString() : 'N/A'
-      }));
+      // Only promoted models can be used for batch patient predictions — a
+      // model still being evaluated in Registry/Comparison isn't ready
+      // for clinical use yet.
+      const availableModels = (data.models || [])
+        .filter(model => model.is_promoted)
+        .map(model => ({
+          id: model.model_id,
+          name: model.model_name,
+          algorithm: model.algorithm || extractAlgorithm(model.model_name),
+          accuracy: model.test_accuracy != null ? (model.test_accuracy * 100).toFixed(2) :
+                    model.test_auc != null ? (model.test_auc * 100).toFixed(2) : 'N/A',
+          modelType: model.model_type,
+          trainedDate: model.trained_at ? new Date(model.trained_at).toLocaleDateString() : 'N/A'
+        }));
       setModels(availableModels);
     } catch (err) {
       console.error('Error fetching models:', err);
@@ -179,12 +184,12 @@ export default function BatchPredictionPage() {
               {models.length === 0 ? (
                 <div className="text-center py-8">
                   <Brain className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                  <p className="text-gray-500 mb-4">No trained models available</p>
+                  <p className="text-gray-500 mb-4">No promoted models yet — promote one in the Model Registry first</p>
                   <button
-                    onClick={() => navigate('/training')}
+                    onClick={() => navigate('/models')}
                     className="px-6 py-2.5 rounded-lg bg-purple-600 text-white hover:bg-purple-700 transition-colors"
                   >
-                    Train Models
+                    Go to Model Registry
                   </button>
                 </div>
               ) : (

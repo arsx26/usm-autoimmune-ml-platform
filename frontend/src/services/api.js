@@ -863,6 +863,24 @@ export const mlAPI = {
   },
 
   /**
+   * Promote a model, making it selectable in Batch Prediction / Patient Scoring
+   * @param {string} modelId - job_id of the model to promote
+   */
+  promoteModel: async (modelId) => {
+    const response = await api.post(`/ml/models/${modelId}/promote`);
+    return response.data;
+  },
+
+  /**
+   * Revoke a model's promotion
+   * @param {string} modelId - job_id of the model to demote
+   */
+  demoteModel: async (modelId) => {
+    const response = await api.post(`/ml/models/${modelId}/demote`);
+    return response.data;
+  },
+
+  /**
    * Get detailed metrics for a specific model
    * @param {string|number} modelId - Model ID
    * @returns {Promise<Object>}
