@@ -47,6 +47,9 @@ export default function ModelRegistryPage() {
   const [error, setError] = useState(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
+  const [activeTab, setActiveTab] = useState('all'); // 'all' | 'ensemble' | 'base_model'
+  const [sortBy, setSortBy] = useState('date'); // 'date' | 'auc'
+  const [sortDir, setSortDir] = useState('desc'); // 'asc' | 'desc'
   const [expandedModels, setExpandedModels] = useState(new Set());
   const [selectedModel, setSelectedModel] = useState(null);
   const [modelMetrics, setModelMetrics] = useState(null);
@@ -130,6 +133,7 @@ export default function ModelRegistryPage() {
         precision: 'N/A', // Not available in list endpoint
         recall: 'N/A',
         f1Score: 'N/A',
+        trainedAtRaw: model.trained_at || null,
         trainedDate: model.trained_at ? new Date(model.trained_at).toLocaleDateString() : 'N/A',
         samples: model.train_samples || 0,
         features: model.feature_count || 0,
@@ -184,13 +188,34 @@ export default function ModelRegistryPage() {
   const baseLearners = models.filter(m => m.modelType === 'base_model');
   const ensembleModels = models.filter(m => m.modelType === 'ensemble');
 
-  // Filter models
-  const filteredModels = models.filter(model => {
-    const matchesSearch = model.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                         model.algorithm.toLowerCase().includes(searchQuery.toLowerCase());
-    const matchesStatus = filterStatus === 'all' || model.status === filterStatus;
-    return matchesSearch && matchesStatus;
-  });
+  const toggleSort = (field) => {
+    if (sortBy === field) {
+      setSortDir(d => d === 'desc' ? 'asc' : 'desc');
+    } else {
+      setSortBy(field);
+      setSortDir('desc');
+    }
+  };
+
+  // Tab -> search/status -> sort, in that order
+  const filteredModels = models
+    .filter(model => activeTab === 'all' || model.modelType === activeTab)
+    .filter(model => {
+      const matchesSearch = model.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
+                           model.algorithm.toLowerCase().includes(searchQuery.toLowerCase());
+      const matchesStatus = filterStatus === 'all' || model.status === filterStatus;
+      return matchesSearch && matchesStatus;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'auc') {
+        const av = a.accuracy === 'N/A' ? -Infinity : parseFloat(a.accuracy);
+        const bv = b.accuracy === 'N/A' ? -Infinity : parseFloat(b.accuracy);
+        return sortDir === 'desc' ? bv - av : av - bv;
+      }
+      const at = a.trainedAtRaw ? new Date(a.trainedAtRaw).getTime() : 0;
+      const bt = b.trainedAtRaw ? new Date(b.trainedAtRaw).getTime() : 0;
+      return sortDir === 'desc' ? bt - at : at - bt;
+    });
 
   const promotedCount = models.filter(m => m.status === 'promoted').length;
   const validAucValues = models.filter(m => m.accuracy !== 'N/A').map(m => parseFloat(m.accuracy));
@@ -298,23 +323,23 @@ export default function ModelRegistryPage() {
           </div>
         </div>
 
-        {/* Filters */}
-        <div className="px-6 py-4 bg-white/40 backdrop-blur-sm border-b border-white/40">
+        {/* Search — the primary way to find a model, so it gets the most visual weight */}
+        <div className="px-6 pt-5 pb-3 bg-white/40 backdrop-blur-sm">
           <div className="flex items-center gap-3">
             <div className="flex-1 relative">
-              <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-muted" />
+              <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-purple-primary" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search models by name or algorithm..."
-                className="w-full pl-10 pr-4 py-2.5 rounded-lg border border-white/40 bg-white/80 backdrop-blur-sm focus:outline-none focus:border-purple-primary focus:ring-2 focus:ring-purple-primary/20 text-sm"
+                className="w-full pl-12 pr-4 py-3.5 rounded-xl border-2 border-gray-200 bg-white focus:outline-none focus:border-purple-primary focus:ring-4 focus:ring-purple-primary/10 text-base font-medium shadow-sm placeholder:text-gray-400 placeholder:font-normal"
               />
             </div>
             <select
               value={filterStatus}
               onChange={(e) => setFilterStatus(e.target.value)}
-              className="px-4 py-2.5 rounded-lg border border-white/40 bg-white/80 backdrop-blur-sm focus:outline-none focus:border-purple-primary focus:ring-2 focus:ring-purple-primary/20 text-sm min-w-[140px]"
+              className="px-4 py-3.5 rounded-xl border-2 border-gray-200 bg-white focus:outline-none focus:border-purple-primary focus:ring-4 focus:ring-purple-primary/10 text-sm font-medium min-w-[140px]"
             >
               <option value="all">All Status</option>
               <option value="promoted">Promoted</option>
@@ -323,77 +348,73 @@ export default function ModelRegistryPage() {
           </div>
         </div>
 
+        {/* Category tabs — one list at a time instead of two stacked sections */}
+        <div className="px-6 pb-4 bg-white/40 backdrop-blur-sm border-b border-white/40">
+          <div className="flex items-center gap-2">
+            {[
+              { key: 'all', label: 'All Models', count: models.length },
+              { key: 'ensemble', label: 'Ensemble', count: ensembleModels.length },
+              { key: 'base_model', label: 'Base Learners', count: baseLearners.length },
+            ].map(tab => (
+              <button
+                key={tab.key}
+                onClick={() => setActiveTab(tab.key)}
+                className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-semibold transition-colors ${
+                  activeTab === tab.key ? 'bg-purple-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-100'
+                }`}
+              >
+                {tab.label}
+                <span className={`px-1.5 py-0.5 rounded text-[11px] font-bold ${activeTab === tab.key ? 'bg-white/20' : 'bg-gray-200 text-gray-600'}`}>
+                  {tab.count}
+                </span>
+              </button>
+            ))}
+          </div>
+        </div>
+
         {/* Content */}
         <div className="flex-1 p-6">
           <div className="max-w-7xl mx-auto space-y-6">
-            {ensembleModels.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
-                <div className="px-5 py-4 bg-gradient-to-r from-purple-50 to-purple-50/50 border-b border-purple-200">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-5 h-5 text-purple-primary" />
-                    <h2 className="font-syne text-base font-bold text-purple-primary">
-                      Ensemble Models (Meta-Learners)
-                    </h2>
-                    <span className="px-2 py-0.5 rounded-full bg-purple-primary text-white text-sm font-bold">
-                      {ensembleModels.length}
-                    </span>
-                  </div>
-                </div>
-                <div className="p-5 space-y-3">
-                  {ensembleModels.map(model => (
-                    <ModelCard
-                      key={model.id}
-                      model={model}
-                      allModels={models}
-                      onViewMetrics={fetchModelMetrics}
-                      isEnsemble={true}
-                      trainingJob={findTrainingJob(model.algorithm)}
-                      onClickTraining={() => navigate('/training')}
-                      isExpanded={expandedModels.has(model.id)}
-                      onToggle={() => toggleModel(model.id)}
-                      isCompareSelected={compareSelection.has(model.id)}
-                      onToggleCompare={() => toggleCompare(model.id)}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-
-            {/* Base Learners Section */}
-            {baseLearners.length > 0 && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
-                <div className="px-5 py-4 bg-white/60 border-b border-white/40">
-                  <div className="flex items-center gap-2">
-                    <Brain className="w-5 h-5 text-blue-500" />
-                    <h2 className="font-syne text-base font-bold text-black-text">
-                      Base Learners
-                    </h2>
-                    <span className="px-2 py-0.5 rounded-full bg-blue-50 text-blue-500 text-sm font-bold">
-                      {baseLearners.length}
-                    </span>
-                  </div>
-                </div>
-                <div className="p-5 space-y-2">
-                  {baseLearners.filter(model => {
-                    const matchesSearch = model.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                                         model.algorithm.toLowerCase().includes(searchQuery.toLowerCase());
-                    const matchesStatus = filterStatus === 'all' || model.status === filterStatus;
-                    return matchesSearch && matchesStatus;
-                  }).map(model => (
-                    <ModelCard 
-                      key={model.id} 
-                      model={model} 
-                      onViewMetrics={fetchModelMetrics}
-                      isEnsemble={false}
-                      trainingJob={findTrainingJob(model.algorithm)}
-                      onClickTraining={() => navigate('/training')}
-                      isExpanded={expandedModels.has(model.id)}
-                      onToggle={() => toggleModel(model.id)}
-                      isCompareSelected={compareSelection.has(model.id)}
-                      onToggleCompare={() => toggleCompare(model.id)}
-                    />
-                  ))}
-                </div>
+            {filteredModels.length > 0 && (
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-200 bg-gray-50/80">
+                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Model</th>
+                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Composition</th>
+                      <th
+                        className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
+                        onClick={() => toggleSort('date')}
+                      >
+                        Date {sortBy === 'date' && (sortDir === 'desc' ? '↓' : '↑')}
+                      </th>
+                      <th
+                        className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
+                        onClick={() => toggleSort('auc')}
+                      >
+                        AUC {sortBy === 'auc' && (sortDir === 'desc' ? '↓' : '↑')}
+                      </th>
+                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Status</th>
+                      <th className="px-4 py-3"></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredModels.map(model => (
+                      <ModelRow
+                        key={model.id}
+                        model={model}
+                        allModels={models}
+                        onViewMetrics={fetchModelMetrics}
+                        trainingJob={findTrainingJob(model.algorithm)}
+                        onClickTraining={() => navigate('/training')}
+                        isExpanded={expandedModels.has(model.id)}
+                        onToggle={() => toggleModel(model.id)}
+                        isCompareSelected={compareSelection.has(model.id)}
+                        onToggleCompare={() => toggleCompare(model.id)}
+                      />
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
 
@@ -441,27 +462,26 @@ export default function ModelRegistryPage() {
   );
 }
 
-// Stat Card Component
+// Stat Card Component — matches the Dashboard's top-accent-bar metric card style
 function StatCard({ icon: Icon, label, value, color }) {
   const colorMap = {
-    purple: { bg: 'bg-purple-dim', text: 'text-purple-primary' },
-    blue: { bg: 'bg-blue-50', text: 'text-blue-500' },
-    green: { bg: 'bg-green-dim', text: 'text-green' },
-    amber: { bg: 'bg-amber-dim', text: 'text-amber' }
+    purple: '#7B5CF0',
+    blue: '#3B82F6',
+    green: '#10B981',
+    amber: '#F59E0B'
   };
-  const c = colorMap[color];
+  const c = colorMap[color] || '#7B5CF0';
 
   return (
-    <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl p-4">
-      <div className="flex items-center gap-3">
-        <div className={`w-10 h-10 rounded-lg ${c.bg} flex items-center justify-center`}>
-          <Icon className={`w-5 h-5 ${c.text}`} />
-        </div>
-        <div>
-          <div className="text-sm text-gray-muted">{label}</div>
-          <div className="font-syne text-xl font-bold text-black-text">{value}</div>
-        </div>
+    <div
+      className="bg-white rounded-xl border border-gray-200 px-4 py-3.5 shadow-sm hover:shadow-lg hover:-translate-y-0.5 transition-all"
+      style={{ borderTop: `3px solid ${c}` }}
+    >
+      <div className="w-9 h-9 rounded-lg flex items-center justify-center mb-2.5" style={{ backgroundColor: `${c}15` }}>
+        <Icon className="w-4 h-4" style={{ color: c }} />
       </div>
+      <div className="font-syne text-2xl font-bold text-black-text leading-none">{value}</div>
+      <div className="text-[11px] text-gray-400 font-medium mt-1.5 uppercase tracking-wide">{label}</div>
     </div>
   );
 }
@@ -496,8 +516,9 @@ const algorithmInfo = {
   'default': 'Machine learning algorithm for classification tasks.'
 };
 
-// Model Card Component
-function ModelCard({ model, allModels, onViewMetrics, isEnsemble, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
+// Model Row Component — one table row, expands into a detail row on click
+function ModelRow({ model, allModels, onViewMetrics, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
+  const isEnsemble = model.modelType === 'ensemble';
   const isTraining = trainingJob && (trainingJob.status === 'queued' || trainingJob.status === 'running');
   const statusConfig = {
     promoted: { color: 'text-green', bg: 'bg-green-dim', label: 'Promoted' },
@@ -505,13 +526,8 @@ function ModelCard({ model, allModels, onViewMetrics, isEnsemble, trainingJob, o
   };
   const status = statusConfig[model.status] || statusConfig.draft;
 
-  const formatDate = (dt) => {
-    if (!dt) return 'N/A';
-    return new Date(dt).toLocaleDateString(undefined, { dateStyle: 'medium' });
-  };
-
   // For an ensemble, resolve which base learners it was stacked from and
-  // which meta-learner combined them — otherwise every ensemble card reads
+  // which meta-learner combined them — otherwise every ensemble row reads
   // as the same generic "stacking_ensemble" with nothing to tell them apart.
   const baseModelNames = isEnsemble
     ? (model.baseModelIds || [])
@@ -523,103 +539,99 @@ function ModelCard({ model, allModels, onViewMetrics, isEnsemble, trainingJob, o
     ? (META_LEARNER_LABELS[model.metaLearnerType] || model.metaLearnerType)
     : null;
   const displayName = isEnsemble ? 'Stacking Ensemble' : model.name;
-  const displaySubtitle = isEnsemble
-    ? [baseModelNames.length > 0 ? baseModelNames.join(' + ') : null, metaLearnerLabel ? `${metaLearnerLabel} meta` : null]
-        .filter(Boolean)
-        .join(' → ') || 'Composition unavailable for this run'
+  const compositionText = isEnsemble
+    ? (baseModelNames.length > 0 ? baseModelNames.join(' + ') : 'Composition unavailable for this run')
     : model.algorithm;
 
   return (
-    <div className={`border rounded-xl overflow-hidden transition-all ${isEnsemble ? 'border-purple-200' : 'border-gray-100'}`}>
-      {/* Collapsed row */}
-      <button
+    <>
+      <tr
         onClick={isTraining ? onClickTraining : onToggle}
-        className="w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-50 transition-colors text-left"
+        className="border-b border-gray-100 last:border-0 hover:bg-gray-50/80 cursor-pointer transition-colors"
       >
-        <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${isEnsemble ? 'bg-gradient-to-br from-purple-primary to-purple-primary/80' : 'bg-gradient-to-br from-blue-500 to-blue-600'}`}>
+        <td className="px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${isEnsemble ? 'bg-gradient-to-br from-purple-primary to-purple-primary/80' : 'bg-gradient-to-br from-blue-500 to-blue-600'}`}>
+              {isTraining ? (
+                <Loader2 className="w-4 h-4 text-white animate-spin" />
+              ) : isEnsemble ? (
+                <Sparkles className="w-4 h-4 text-white" />
+              ) : (
+                <Brain className="w-4 h-4 text-white" />
+              )}
+            </div>
+            <span className="font-syne text-sm font-bold text-black-text truncate max-w-[180px]">{displayName}</span>
+          </div>
+        </td>
+        <td className="px-4 py-3 max-w-[280px]">
+          <div className="truncate text-gray-600" title={compositionText}>{compositionText}</div>
+          {metaLearnerLabel && (
+            <div className="text-[11px] text-purple-primary mt-0.5">→ {metaLearnerLabel} meta</div>
+          )}
+        </td>
+        <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{model.trainedDate}</td>
+        <td className="px-4 py-3 font-bold text-purple-primary whitespace-nowrap">
+          {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : model.accuracy !== 'N/A' ? `${model.accuracy}%` : 'N/A'}
+        </td>
+        <td className="px-4 py-3">
           {isTraining ? (
-            <Loader2 className="w-4 h-4 text-white animate-spin" />
-          ) : isEnsemble ? (
-            <Sparkles className="w-4 h-4 text-white" />
+            <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-dim text-amber inline-flex items-center gap-1 w-fit">
+              <Loader2 className="w-2.5 h-2.5 animate-spin" />
+              {trainingJob.status === 'queued' ? 'Queued' : 'Training'}
+            </span>
           ) : (
-            <Brain className="w-4 h-4 text-white" />
+            <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${status.bg} ${status.color} inline-block w-fit`}>
+              {status.label}
+            </span>
           )}
-        </div>
-
-        <div className="flex-1 min-w-0">
-          <div className="flex items-center gap-2">
-            <span className="font-syne text-sm font-bold text-black-text truncate">{displayName}</span>
-            {isTraining ? (
-              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-dim text-amber flex items-center gap-1 flex-shrink-0">
-                <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                {trainingJob.status === 'queued' ? 'Queued' : 'Training'}
-              </span>
-            ) : (
-              <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${status.bg} ${status.color} flex-shrink-0`}>
-                {status.label}
-              </span>
-            )}
-          </div>
-          <div className="text-[11px] text-gray-400 mt-0.5 truncate" title={displaySubtitle}>{displaySubtitle}</div>
-        </div>
-
-        {/* Summary metrics */}
-        <div className="flex items-center gap-4 flex-shrink-0 text-sm mr-2">
-          <div className="text-right">
-            <div className="text-[11px] text-gray-400">AUC</div>
-            <div className="font-bold text-purple-primary">
-              {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : model.accuracy !== 'N/A' ? `${model.accuracy}%` : 'N/A'}
-            </div>
-          </div>
-          {model.createdAt && (
-            <div className="text-right hidden sm:block">
-              <div className="text-[11px] text-gray-400">Date</div>
-              <div className="text-gray-600">{formatDate(model.createdAt)}</div>
-            </div>
-          )}
-        </div>
-        <ChevronDown className={`w-4 h-4 text-gray-400 flex-shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
-        {/* Compare checkbox */}
-        <button
-          onClick={e => { e.stopPropagation(); onToggleCompare?.(); }}
-          title={isCompareSelected ? 'Remove from comparison' : 'Add to comparison'}
-          className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${isCompareSelected ? 'border-purple-primary bg-purple-primary' : 'border-gray-300 hover:border-purple-primary/60'}`}
-        >
-          {isCompareSelected && <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}
-        </button>
-      </button>
-
-      {/* Expanded section */}
-      {isExpanded && !isTraining && (
-        <div className="px-4 py-3 border-t border-gray-100 bg-gray-50/50">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
-            {[
-              { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : null },
-              { label: 'Test AUC', value: model.test_auc !== 'N/A' ? `${model.test_auc}%` : null },
-              { label: 'Accuracy', value: model.accuracy !== 'N/A' ? `${model.accuracy}%` : null },
-              { label: 'Precision', value: model.precision !== 'N/A' ? model.precision + '%' : null },
-              { label: 'Recall',    value: model.recall !== 'N/A' ? model.recall + '%' : null },
-              { label: 'F1 Score',  value: model.f1Score !== 'N/A' ? model.f1Score + '%' : null },
-            ].filter(m => m.value != null).map(({ label, value }) => (
-              <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
-                <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
-                <div className="text-sm font-bold text-black-text">{value}</div>
-              </div>
-            ))}
-          </div>
-          <div className="flex items-center justify-between text-sm text-gray-400">
-            <span>{model.samples || '—'} samples · {model.features || '—'} features</span>
+        </td>
+        <td className="px-4 py-3">
+          <div className="flex items-center gap-3 justify-end">
             <button
-              onClick={() => onViewMetrics(model.id)}
-              className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-purple-primary text-white text-sm hover:bg-purple-primary/90 transition-colors"
+              onClick={e => { e.stopPropagation(); onToggleCompare?.(); }}
+              title={isCompareSelected ? 'Remove from comparison' : 'Add to comparison'}
+              className={`flex-shrink-0 w-5 h-5 rounded border-2 flex items-center justify-center transition-all ${isCompareSelected ? 'border-purple-primary bg-purple-primary' : 'border-gray-300 hover:border-purple-primary/60'}`}
             >
-              <Eye className="w-3 h-3" />
-              Full Metrics
+              {isCompareSelected && <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}
             </button>
+            <ChevronDown className={`w-4 h-4 text-gray-400 flex-shrink-0 transition-transform duration-200 ${isExpanded ? 'rotate-180' : ''}`} />
           </div>
-        </div>
+        </td>
+      </tr>
+
+      {/* Expanded detail row */}
+      {isExpanded && !isTraining && (
+        <tr className="border-b border-gray-100 last:border-0 bg-gray-50/50">
+          <td colSpan={6} className="px-4 py-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
+              {[
+                { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : null },
+                { label: 'Test AUC', value: model.test_auc !== 'N/A' ? `${model.test_auc}%` : null },
+                { label: 'Accuracy', value: model.accuracy !== 'N/A' ? `${model.accuracy}%` : null },
+                { label: 'Precision', value: model.precision !== 'N/A' ? model.precision + '%' : null },
+                { label: 'Recall',    value: model.recall !== 'N/A' ? model.recall + '%' : null },
+                { label: 'F1 Score',  value: model.f1Score !== 'N/A' ? model.f1Score + '%' : null },
+              ].filter(m => m.value != null).map(({ label, value }) => (
+                <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
+                  <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
+                  <div className="text-sm font-bold text-black-text">{value}</div>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-center justify-between text-sm text-gray-400">
+              <span>{model.samples || '—'} samples · {model.features || '—'} features</span>
+              <button
+                onClick={() => onViewMetrics(model.id)}
+                className="flex items-center gap-1 px-3 py-1.5 rounded-lg bg-purple-primary text-white text-sm hover:bg-purple-primary/90 transition-colors"
+              >
+                <Eye className="w-3 h-3" />
+                Full Metrics
+              </button>
+            </div>
+          </td>
+        </tr>
       )}
-    </div>
+    </>
   );
 }
 
