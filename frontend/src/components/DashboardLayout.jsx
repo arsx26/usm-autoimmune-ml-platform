@@ -4,7 +4,6 @@ import { authAPI } from '../services/api';
 import ChatbotWidget from './ChatbotWidget';
 import TrainingStatusBar from './TrainingStatusBar';
 import myAriaLogo from '../assets/myaria-logo.png';
-import arasIntegrasiLogo from '../assets/aras-integrasi-logo.png';
 import {
   LayoutDashboard,
   Database,
@@ -353,18 +352,6 @@ export default function DashboardLayout({ children }) {
         <TrainingStatusBar />
         
         <div className="flex-1 flex flex-col overflow-hidden">{children}</div>
-        
-        {/* Footer */}
-        <footer className="bg-white/60 dark:bg-[#0F0F11] backdrop-blur-sm border-t border-white/40 dark:border-white/[0.06] py-3 px-6 transition-colors">
-          <div className="max-w-7xl mx-auto flex items-center justify-center gap-4">
-            <span className="text-base text-gray-muted dark:text-gray-400 font-semibold">Powered by</span>
-            <img
-              src={arasIntegrasiLogo}
-              alt="Aras Integrasi Logo"
-              className="h-16 object-contain"
-            />
-          </div>
-        </footer>
       </div>
 
       {/* AI Assistant Chatbot Widget */}
