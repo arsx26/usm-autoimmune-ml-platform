@@ -224,7 +224,7 @@ class BaseModelTrainer:
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
         # Train on all folds and generate OOF predictions
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_train, y_train,
             model_class=xgb.XGBClassifier,
             params=best_params
@@ -233,6 +233,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'xgboost',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -337,7 +338,7 @@ class BaseModelTrainer:
         logger.info(f"Best LightGBM params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_train, y_train,
             model_class=lgb.LGBMClassifier,
             params=best_params
@@ -346,6 +347,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'lightgbm',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -536,10 +538,12 @@ class BaseModelTrainer:
         y_train: pd.Series,
         model_class,
         params: Dict
-    ) -> Tuple[np.ndarray, List]:
+    ) -> Tuple[np.ndarray, List, List]:
         """
         Generic CV training function
-        Returns OOF predictions and list of trained fold models
+        Returns OOF predictions, list of trained fold models, and each fold's
+        held-out AUC (for a stability/consistency chart - a single OOF AUC
+        hides whether folds range from e.g. 0.55 to 0.80).
         """
         # Multiclass needs the full per-class probability matrix for the OOF
         # predictions to be useful downstream (e.g. as stacking-ensemble meta
@@ -549,6 +553,7 @@ class BaseModelTrainer:
         is_binary = n_classes == 2
         oof_preds = np.zeros(len(X_train)) if is_binary else np.zeros((len(X_train), n_classes))
         fold_models = []
+        fold_aucs = []
 
         for fold_idx, (train_idx, val_idx) in enumerate(self.skf.split(X_train, y_train)):
             # CRITICAL: Verify no data leakage
@@ -561,14 +566,17 @@ class BaseModelTrainer:
             model.fit(X_tr, y_tr)
 
             if is_binary:
-                oof_preds[val_idx] = model.predict_proba(X_val)[:, 1]
+                val_proba = model.predict_proba(X_val)[:, 1]
+                oof_preds[val_idx] = val_proba
             else:
-                oof_preds[val_idx] = model.predict_proba(X_val)
+                val_proba = model.predict_proba(X_val)
+                oof_preds[val_idx] = val_proba
             fold_models.append(model)
+            fold_aucs.append(self._calculate_auc(y_val, val_proba))
 
             logger.debug(f"Fold {fold_idx + 1} completed")
 
-        return oof_preds, fold_models
+        return oof_preds, fold_models, fold_aucs
 
     def _calculate_auc(self, y_true: pd.Series, y_pred: np.ndarray) -> float:
         """Calculate AUC-ROC score"""
@@ -633,7 +641,7 @@ class BaseModelTrainer:
         logger.info(f"Best Random Forest params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_train, y_train,
             model_class=RandomForestClassifier,
             params=best_params
@@ -642,6 +650,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'random_forest',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -732,7 +741,7 @@ class BaseModelTrainer:
         logger.info(f"Best AdaBoost params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_train, y_train,
             model_class=AdaBoostClassifier,
             params=best_params
@@ -741,6 +750,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'adaboost',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -837,7 +847,7 @@ class BaseModelTrainer:
         logger.info(f"Best SVM params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_scaled, y_train,
             model_class=SVC,
             params=best_params
@@ -846,6 +856,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'svm',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -972,7 +983,7 @@ class BaseModelTrainer:
         logger.info(f"Best MLP params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_scaled, y_train,
             model_class=MLPClassifier,
             params=best_params
@@ -981,6 +992,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'mlp',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -1088,7 +1100,7 @@ class BaseModelTrainer:
         logger.info(f"Best KNN params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_scaled, y_train,
             model_class=KNeighborsClassifier,
             params=best_params
@@ -1097,6 +1109,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'knn',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -1181,7 +1194,7 @@ class BaseModelTrainer:
         logger.info(f"Best Decision Tree params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_train, y_train,
             model_class=DecisionTreeClassifier,
             params=best_params
@@ -1190,6 +1203,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'decision_tree',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,
@@ -1300,7 +1314,7 @@ class BaseModelTrainer:
         logger.info(f"Best Logistic Regression params: {best_params}")
         logger.info(f"Best CV AUC: {study.best_value:.4f}")
         
-        oof_preds, fold_models = self._train_with_cv(
+        oof_preds, fold_models, fold_aucs = self._train_with_cv(
             X_scaled, y_train,
             model_class=LogisticRegression,
             params=best_params
@@ -1309,6 +1323,7 @@ class BaseModelTrainer:
         result = {
             'model_name': 'logistic_regression',
             'fold_models': fold_models,
+            'fold_aucs': fold_aucs,
             'oof_predictions': oof_preds,
             'oof_auc': self._calculate_auc(y_train, oof_preds),
             'best_params': best_params,

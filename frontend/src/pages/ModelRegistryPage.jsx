@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -27,6 +27,14 @@ import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
 import { mlAPI, authAPI } from '../services/api';
 import { trainingAPI } from '../services/api-complete';
+import {
+  ComposedChart, LineChart, ScatterChart, BarChart, Line, Scatter, Bar, Area,
+  XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ReferenceLine, ResponsiveContainer
+} from 'recharts';
+import {
+  normalizePredictions, oneVsRest, defaultClassIndex, computeROC, computePR,
+  bootstrapAUC, confusionAtThreshold, calibrationBins, scoreHistogram, decisionCurve
+} from '../utils/modelMetrics';
 
 // An AUC this close to perfect is more often a sign of data leakage
 // (e.g. a near-duplicate of the target leaking into features) than a
@@ -182,7 +190,8 @@ export default function ModelRegistryPage() {
         inEnsemble: model.in_ensemble || false,
         baseModelIds: model.base_model_ids || [],
         metaLearnerType: model.meta_learner_type || null,
-        hyperparameters: model.hyperparameters || {}
+        hyperparameters: model.hyperparameters || {},
+        feature_names: model.feature_names || []
       }));
       
       setModels(mappedModels);
@@ -727,14 +736,56 @@ function ModelRow({ model, allModels, onViewMetrics, onTogglePromotion, training
 }
 
 // Model Metrics Modal
+const MODAL_TABS = ['Performance', 'Calibration', 'Stability', 'Features', 'Reproducibility'];
+
 function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
+  const [activeTab, setActiveTab] = useState('Performance');
+  const [threshold, setThreshold] = useState(0.5);
+  const [classIdx, setClassIdx] = useState(null);
+
+  const testNorm = useMemo(
+    () => normalizePredictions(metrics?.test_y_true, metrics?.test_y_proba, metrics?.test_proba_classes),
+    [metrics]
+  );
+  const oofNorm = useMemo(
+    () => normalizePredictions(metrics?.oof_y_true, metrics?.oof_y_proba, metrics?.oof_proba_classes),
+    [metrics]
+  );
+  const norm = testNorm || oofNorm;
+  const effectiveClassIdx = classIdx != null ? classIdx : (norm ? defaultClassIndex(norm) : 0);
+  const selectedClass = norm?.classes?.[effectiveClassIdx];
+
+  const testOvr = testNorm ? oneVsRest(testNorm, effectiveClassIdx) : null;
+  const oofOvr = oofNorm ? oneVsRest(oofNorm, effectiveClassIdx) : null;
+  const testRoc = testOvr ? computeROC(testOvr.yBin, testOvr.scores) : null;
+  const oofRoc = oofOvr ? computeROC(oofOvr.yBin, oofOvr.scores) : null;
+  const testPr = testOvr ? computePR(testOvr.yBin, testOvr.scores) : null;
+  const testCI = useMemo(() => (testOvr ? bootstrapAUC(testOvr.yBin, testOvr.scores, 400) : null), [testOvr]);
+  const liveConfusion = testOvr ? confusionAtThreshold(testOvr.yBin, testOvr.scores, threshold) : null;
+  const calibration = testOvr ? calibrationBins(testOvr.yBin, testOvr.scores) : null;
+  const histogram = testOvr ? scoreHistogram(testOvr.yBin, testOvr.scores) : null;
+  const dca = useMemo(() => {
+    if (!testOvr) return null;
+    const thresholds = Array.from({ length: 19 }, (_, i) => 0.05 + i * 0.05);
+    const model_ = decisionCurve(testOvr.yBin, testOvr.scores, thresholds);
+    const prevalence = testOvr.yBin.reduce((a, b) => a + b, 0) / testOvr.yBin.length;
+    return model_.map(pt => ({
+      ...pt,
+      treatAll: prevalence - (1 - prevalence) * (pt.threshold / (1 - pt.threshold)),
+      treatNone: 0
+    }));
+  }, [testOvr]);
+
+  const hasPerformanceData = !!(testRoc?.points.length || oofRoc?.points.length);
+  const belowClinicalThreshold = model?.test_auc !== 'N/A' && parseFloat(model?.test_auc) < 70;
+
   if (!model || !metrics) return null;
 
   return (
     <Dialog.Root open={true} onOpenChange={onClose}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50" />
-        <Dialog.Content className="fixed left-[50%] top-[50%] translate-x-[-50%] translate-y-[-50%] bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto shadow-xl z-50">
+        <Dialog.Content className="fixed left-[50%] top-[50%] translate-x-[-50%] translate-y-[-50%] bg-white rounded-2xl max-w-5xl w-full max-h-[92vh] overflow-y-auto shadow-xl z-50">
           <div className="px-6 py-5 border-b border-gray-200">
             <div className="flex items-center justify-between">
               <div>
@@ -742,220 +793,90 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
                 <Dialog.Description className="text-sm text-gray-muted mt-1">Detailed Metrics & Performance</Dialog.Description>
               </div>
               <Dialog.Close asChild>
-                <button
-                  className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center transition-colors"
-                >
+                <button className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center transition-colors">
                   <X className="w-5 h-5 text-gray-muted" />
                 </button>
               </Dialog.Close>
             </div>
+
+            {/* Headline row */}
+            <div className="flex items-center gap-4 mt-4 flex-wrap">
+              <HeadlineStat
+                label="Test AUC"
+                value={model.test_auc !== 'N/A' ? `${model.test_auc}%` : 'N/A'}
+                sub={testCI?.lo != null ? `95% CI (${selectedClass}): ${(testCI.lo * 100).toFixed(0)}–${(testCI.hi * 100).toFixed(0)}%` : null}
+                warn={isAucSuspicious(model.test_auc)}
+              />
+              <HeadlineStat
+                label="Sensitivity"
+                value={liveConfusion?.sensitivity != null ? `${(liveConfusion.sensitivity * 100).toFixed(1)}%` : (metrics.recall != null ? `${(metrics.recall * 100).toFixed(1)}%` : 'N/A')}
+              />
+              <HeadlineStat
+                label="Specificity"
+                value={liveConfusion?.specificity != null ? `${(liveConfusion.specificity * 100).toFixed(1)}%` : (metrics.specificity != null ? `${(metrics.specificity * 100).toFixed(1)}%` : 'N/A')}
+              />
+              <HeadlineStat
+                label="PPV"
+                value={liveConfusion?.ppv != null ? `${(liveConfusion.ppv * 100).toFixed(1)}%` : 'N/A'}
+              />
+              <span className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${model.isPromoted ? 'bg-green-dim text-green' : 'bg-amber-dim text-amber'}`}>
+                {model.isPromoted ? 'Champion (Promoted)' : 'Candidate (Draft)'}
+              </span>
+            </div>
+            {belowClinicalThreshold && (
+              <div className="mt-2 text-[11px] text-amber flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                AUC below 70% — below a commonly used threshold for clinical-use-worthy discrimination. Treat as a research candidate, not a deployment-ready model.
+              </div>
+            )}
+
+            {/* Tabs */}
+            <div className="flex gap-1 mt-4 border-b border-gray-100 -mb-5">
+              {MODAL_TABS.map(tab => (
+                <button
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  className={`px-3 py-2 text-sm font-medium border-b-2 transition-colors ${
+                    activeTab === tab ? 'border-purple-primary text-purple-primary' : 'border-transparent text-gray-500 hover:text-gray-700'
+                  }`}
+                >
+                  {tab}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="p-6 space-y-6">
-            {/* Main Metrics */}
-            <div>
-              <h3 className="font-semibold text-sm text-black-text mb-3">Classification Metrics</h3>
-              {(() => {
-                const classMetrics = [
-                  { label: 'Accuracy', value: model.testAccuracy !== 'N/A' ? parseFloat(model.testAccuracy) : null, color: '#0D9488' },
-                  { label: 'Precision', value: model.precision !== 'N/A' ? parseFloat(model.precision) : null, color: '#7C3AED' },
-                  { label: 'Recall', value: model.recall !== 'N/A' ? parseFloat(model.recall) : null, color: '#3B82F6' },
-                  { label: 'F1 Score', value: model.f1Score !== 'N/A' ? parseFloat(model.f1Score) : null, color: '#F59E0B' },
-                ];
-                const available = classMetrics.filter(m => m.value != null);
-                if (available.length === 0) {
-                  return <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>;
-                }
-                return (
-                  <div className="space-y-2">
-                    {classMetrics.map(m => (
-                      <div key={m.label} className="flex items-center gap-3">
-                        <div className="w-20 flex-shrink-0 text-xs text-gray-500">{m.label}</div>
-                        <div className="flex-1 h-2.5 rounded-full bg-gray-200/70 overflow-hidden">
-                          {m.value != null && (
-                            <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, m.value))}%`, background: m.color }} />
-                          )}
-                        </div>
-                        <div className="w-14 flex-shrink-0 text-right text-xs font-bold text-black-text">
-                          {m.value != null ? `${m.value.toFixed(1)}%` : 'N/A'}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })()}
-            </div>
-
-            {/* Additional Metrics from API */}
-            {metrics.auc_roc && (
-              <div>
-                <h3 className="font-semibold text-sm text-black-text mb-3">Advanced Metrics</h3>
-                <div className="grid grid-cols-2 gap-4">
-                  <MetricBox label="AUC-ROC" value={metrics.auc_roc.toFixed(3)} />
-                  {metrics.specificity && <MetricBox label="Specificity" value={metrics.specificity.toFixed(3)} />}
-                  {metrics.brier_score != null && (
-                    <MetricBox label="Brier Score (lower = better calibrated)" value={metrics.brier_score.toFixed(3)} />
-                  )}
-                </div>
-              </div>
+            {activeTab === 'Performance' && (
+              <PerformanceTab
+                model={model}
+                metrics={metrics}
+                norm={norm}
+                effectiveClassIdx={effectiveClassIdx}
+                selectedClass={selectedClass}
+                setClassIdx={setClassIdx}
+                testRoc={testRoc}
+                oofRoc={oofRoc}
+                testPr={testPr}
+                hasPerformanceData={hasPerformanceData}
+                threshold={threshold}
+                setThreshold={setThreshold}
+                liveConfusion={liveConfusion}
+                histogram={histogram}
+                dca={dca}
+              />
             )}
-
-            {/* OOF vs Test AUC — a wide gap between cross-validated and held-out
-                test AUC is the simplest sanity check for overfitting or leakage */}
-            {(model.oof_auc !== 'N/A' || model.test_auc !== 'N/A') && (
-              <div>
-                <h3 className="font-semibold text-sm text-black-text mb-3">OOF vs. Test AUC</h3>
-                <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-muted">OOF AUC (cross-validated):</span>
-                    <span className="font-medium text-black-text flex items-center">
-                      {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : 'N/A'}
-                      {isAucSuspicious(model.oof_auc) && <AucWarningBadge />}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-muted">Test AUC (held-out):</span>
-                    <span className="font-medium text-black-text flex items-center">
-                      {model.test_auc !== 'N/A' ? `${model.test_auc}%` : 'N/A'}
-                      {isAucSuspicious(model.test_auc) && <AucWarningBadge />}
-                    </span>
-                  </div>
-                  {model.oof_auc !== 'N/A' && model.test_auc !== 'N/A' && Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)) >= 10 && (
-                    <div className="text-[11px] text-amber flex items-center gap-1.5 pt-1">
-                      <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-                      Test and OOF AUC differ by {Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)).toFixed(1)} points — worth double-checking for overfitting.
-                    </div>
-                  )}
-                </div>
-              </div>
+            {activeTab === 'Calibration' && (
+              <CalibrationTab metrics={metrics} calibration={calibration} hasData={!!testOvr} />
             )}
-
-            {/* Hyperparameters — the config that actually produced this model,
-                for reproducibility */}
-            {model.hyperparameters && Object.keys(model.hyperparameters).length > 0 && (
-              <div>
-                <h3 className="font-semibold text-sm text-black-text mb-3">Hyperparameters</h3>
-                <div className="bg-gray-50 rounded-lg p-4 grid grid-cols-2 gap-2 text-sm">
-                  {Object.entries(model.hyperparameters).map(([key, value]) => (
-                    <div key={key} className="flex justify-between gap-2">
-                      <span className="text-gray-muted truncate" title={key}>{key}:</span>
-                      <span className="font-medium text-black-text text-right truncate" title={String(value)}>{String(value)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
+            {activeTab === 'Stability' && (
+              <StabilityTab model={model} metrics={metrics} />
             )}
-
-            {/* Training Info */}
-            <div>
-              <h3 className="font-semibold text-sm text-black-text mb-3">Training Information</h3>
-              <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-gray-muted">Training Samples:</span>
-                  <span className="font-medium text-black-text">{model.samples}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-muted">Features:</span>
-                  <span className="font-medium text-black-text">{model.features}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-muted">Algorithm:</span>
-                  <span className="font-medium text-black-text">{model.algorithm}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-muted">Version:</span>
-                  <span className="font-medium text-black-text">{model.version}</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Confusion Matrix — heatmap: darker cell = more samples landed there */}
-            <div>
-              <h3 className="font-semibold text-sm text-black-text mb-3">Confusion Matrix</h3>
-              {metrics.confusion_matrix_values?.length > 0 ? (() => {
-                const labels = metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i));
-                const maxVal = Math.max(1, ...metrics.confusion_matrix_values.flat());
-                return (
-                  <div className="overflow-x-auto">
-                    <table className="border-collapse">
-                      <thead>
-                        <tr>
-                          <th className="p-2"></th>
-                          <th colSpan={labels.length} className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide pb-1">Predicted</th>
-                        </tr>
-                        <tr>
-                          <th className="p-2"></th>
-                          {labels.map(l => (
-                            <th key={l} className="px-3 py-1.5 text-xs font-semibold text-gray-600 text-center">{l}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {metrics.confusion_matrix_values.map((row, i) => (
-                          <tr key={i}>
-                            {i === 0 && (
-                              <th rowSpan={metrics.confusion_matrix_values.length} className="pr-2 text-[11px] font-semibold text-gray-400 uppercase tracking-wide [writing-mode:vertical-rl] rotate-180">Actual</th>
-                            )}
-                            {row.map((val, j) => {
-                              const intensity = val / maxVal;
-                              return (
-                                <td
-                                  key={j}
-                                  className="w-16 h-14 text-center text-sm font-bold border border-white"
-                                  style={{
-                                    background: `rgba(124, 58, 237, ${0.08 + intensity * 0.72})`,
-                                    color: intensity > 0.5 ? '#fff' : '#1a1a1a'
-                                  }}
-                                  title={`Actual ${labels[i]}, Predicted ${labels[j]}: ${val}`}
-                                >
-                                  {val}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                );
-              })() : (
-                <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>
-              )}
-            </div>
-
-            {/* Per-Class Breakdown — a blended F1 can hide a model that never
-                catches a rare class; this shows each class on its own */}
-            {metrics.confusion_matrix_values?.length > 1 && (
-              <div>
-                <h3 className="font-semibold text-sm text-black-text mb-3">Per-Class Breakdown</h3>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="text-left text-[11px] font-semibold text-gray-400 uppercase tracking-wide">
-                        <th className="pb-2 pr-3">Class</th>
-                        <th className="pb-2 pr-3 text-right">Precision</th>
-                        <th className="pb-2 pr-3 text-right">Recall</th>
-                        <th className="pb-2 pr-3 text-right">F1</th>
-                        <th className="pb-2 text-right">Support</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {computePerClassMetrics(
-                        metrics.confusion_matrix_values,
-                        metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i))
-                      ).map(c => (
-                        <tr key={c.label}>
-                          <td className="py-1.5 pr-3 font-medium text-black-text">{c.label}</td>
-                          <td className="py-1.5 pr-3 text-right">{c.precision != null ? `${(c.precision * 100).toFixed(1)}%` : 'N/A'}</td>
-                          <td className="py-1.5 pr-3 text-right">{c.recall != null ? `${(c.recall * 100).toFixed(1)}%` : 'N/A'}</td>
-                          <td className="py-1.5 pr-3 text-right">{c.f1 != null ? `${(c.f1 * 100).toFixed(1)}%` : 'N/A'}</td>
-                          <td className="py-1.5 text-right text-gray-500">{c.support}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+            {activeTab === 'Features' && (
+              <FeaturesTab model={model} />
+            )}
+            {activeTab === 'Reproducibility' && (
+              <ReproducibilityTab model={model} />
             )}
 
             {/* Actions */}
@@ -993,11 +914,471 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
   );
 }
 
-function MetricBox({ label, value }) {
+function HeadlineStat({ label, value, sub, warn }) {
   return (
-    <div className="bg-white border border-gray-200 rounded-lg p-3">
-      <div className="text-sm text-gray-muted mb-1">{label}</div>
-      <div className="font-syne text-2xl font-bold text-purple-primary">{value}</div>
+    <div className="pr-4 border-r border-gray-100 last:border-0">
+      <div className="text-[10px] text-gray-400 uppercase tracking-wide">{label}</div>
+      <div className="text-sm font-bold text-black-text flex items-center">
+        {value}
+        {warn && <AucWarningBadge />}
+      </div>
+      {sub && <div className="text-[10px] text-gray-400">{sub}</div>}
+    </div>
+  );
+}
+
+// ───────────────────────── Performance tab ─────────────────────────
+function PerformanceTab({
+  model, metrics, norm, effectiveClassIdx, selectedClass, setClassIdx,
+  testRoc, oofRoc, testPr, hasPerformanceData, threshold, setThreshold,
+  liveConfusion, histogram, dca
+}) {
+  if (!hasPerformanceData) {
+    return (
+      <>
+        <StaticConfusionMatrix metrics={metrics} />
+        <PerClassBreakdown metrics={metrics} />
+        <p className="text-sm text-gray-400">
+          ROC, PR, the threshold slider, score distributions and the decision curve need raw per-sample
+          predictions, which are only stored for models trained after this feature shipped — retrain to see them.
+        </p>
+      </>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {norm.classes.length > 2 && (
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-gray-500">Condition of interest (one-vs-rest):</span>
+          <select
+            value={effectiveClassIdx}
+            onChange={e => setClassIdx(Number(e.target.value))}
+            className="text-xs border border-gray-200 rounded-lg px-2 py-1"
+          >
+            {norm.classes.map((c, i) => <option key={c} value={i}>{c}</option>)}
+          </select>
+        </div>
+      )}
+
+      {/* ROC */}
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-2">
+          ROC Curve{norm.classes.length > 2 ? ` — ${selectedClass} vs. rest` : ''}
+          {testRoc?.auc != null && <span className="text-gray-400 font-normal"> · test AUC {(testRoc.auc * 100).toFixed(1)}%</span>}
+          {oofRoc?.auc != null && <span className="text-gray-400 font-normal"> · OOF AUC {(oofRoc.auc * 100).toFixed(1)}%</span>}
+        </h3>
+        <ResponsiveContainer width="100%" height={240}>
+          <ComposedChart margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+            <XAxis dataKey="fpr" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} label={{ value: 'False Positive Rate', position: 'insideBottom', offset: -5, fontSize: 11 }} />
+            <YAxis dataKey="tpr" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} label={{ value: 'True Positive Rate', angle: -90, position: 'insideLeft', fontSize: 11 }} />
+            <RechartsTooltip formatter={(v) => v.toFixed(3)} />
+            <ReferenceLine segment={[{ x: 0, y: 0 }, { x: 1, y: 1 }]} stroke="#d1d5db" strokeDasharray="4 4" />
+            {oofRoc?.points.length > 0 && <Line data={oofRoc.points} dataKey="tpr" stroke="#7C3AED" strokeWidth={2} dot={false} name="OOF" isAnimationActive={false} />}
+            {testRoc?.points.length > 0 && <Line data={testRoc.points} dataKey="tpr" stroke="#3B82F6" strokeWidth={2} dot={false} name="Test" isAnimationActive={false} />}
+            <Legend />
+          </ComposedChart>
+        </ResponsiveContainer>
+      </div>
+
+      {/* PR */}
+      {testPr?.points.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-sm text-black-text mb-2">
+            Precision-Recall Curve <span className="text-gray-400 font-normal">· prevalence {(testPr.prevalence * 100).toFixed(1)}%</span>
+          </h3>
+          <ResponsiveContainer width="100%" height={220}>
+            <ComposedChart data={testPr.points} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+              <XAxis dataKey="recall" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} />
+              <YAxis dataKey="precision" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} />
+              <RechartsTooltip formatter={(v) => v.toFixed(3)} />
+              <ReferenceLine y={testPr.prevalence} stroke="#d1d5db" strokeDasharray="4 4" label={{ value: 'no-skill baseline', fontSize: 10, fill: '#9ca3af' }} />
+              <Line type="monotone" dataKey="precision" stroke="#0D9488" strokeWidth={2} dot={false} isAnimationActive={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      {/* Threshold slider + confusion matrix */}
+      {liveConfusion && (
+        <div>
+          <h3 className="font-semibold text-sm text-black-text mb-2">Confusion Matrix at Threshold</h3>
+          <input
+            type="range" min={0.05} max={0.95} step={0.01} value={threshold}
+            onChange={e => setThreshold(Number(e.target.value))}
+            className="w-full"
+          />
+          <div className="text-xs text-gray-500 mb-3">Threshold: {threshold.toFixed(2)}</div>
+          <div className="grid grid-cols-2 gap-2 mb-3 max-w-xs">
+            <ConfusionCell label="True Positive" value={liveConfusion.tp} color="#0D9488" />
+            <ConfusionCell label="False Positive" value={liveConfusion.fp} color="#F59E0B" />
+            <ConfusionCell label="False Negative" value={liveConfusion.fn} color="#F59E0B" />
+            <ConfusionCell label="True Negative" value={liveConfusion.tn} color="#0D9488" />
+          </div>
+          <div className="grid grid-cols-4 gap-3 text-xs">
+            <div><span className="text-gray-400">Sensitivity</span><div className="font-bold">{liveConfusion.sensitivity != null ? `${(liveConfusion.sensitivity * 100).toFixed(1)}%` : 'N/A'}</div></div>
+            <div><span className="text-gray-400">Specificity</span><div className="font-bold">{liveConfusion.specificity != null ? `${(liveConfusion.specificity * 100).toFixed(1)}%` : 'N/A'}</div></div>
+            <div><span className="text-gray-400">PPV</span><div className="font-bold">{liveConfusion.ppv != null ? `${(liveConfusion.ppv * 100).toFixed(1)}%` : 'N/A'}</div></div>
+            <div><span className="text-gray-400">NPV</span><div className="font-bold">{liveConfusion.npv != null ? `${(liveConfusion.npv * 100).toFixed(1)}%` : 'N/A'}</div></div>
+          </div>
+        </div>
+      )}
+
+      {/* Score distribution */}
+      {histogram?.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-sm text-black-text mb-2">Score Distribution by Class</h3>
+          <ResponsiveContainer width="100%" height={180}>
+            <BarChart data={histogram} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+              <XAxis dataKey="bin" fontSize={10} interval={3} />
+              <YAxis fontSize={11} />
+              <RechartsTooltip />
+              <Legend />
+              <Bar dataKey="negative" name="Rest" fill="#D1D5DB" />
+              <Bar dataKey="positive" name={selectedClass} fill="#7C3AED" />
+            </BarChart>
+          </ResponsiveContainer>
+        </div>
+      )}
+
+      {/* Decision curve */}
+      {dca?.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-sm text-black-text mb-2">Decision Curve (Net Benefit)</h3>
+          <ResponsiveContainer width="100%" height={200}>
+            <LineChart data={dca} margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+              <XAxis dataKey="threshold" tickFormatter={v => v.toFixed(2)} fontSize={11} />
+              <YAxis fontSize={11} />
+              <RechartsTooltip formatter={(v) => v.toFixed(3)} />
+              <Legend />
+              <Line type="monotone" dataKey="netBenefit" name="Model" stroke="#7C3AED" strokeWidth={2} dot={false} isAnimationActive={false} />
+              <Line type="monotone" dataKey="treatAll" name="Treat all" stroke="#D1D5DB" strokeWidth={1.5} strokeDasharray="4 4" dot={false} isAnimationActive={false} />
+              <Line type="monotone" dataKey="treatNone" name="Treat none" stroke="#9CA3AF" strokeWidth={1.5} strokeDasharray="2 2" dot={false} isAnimationActive={false} />
+            </LineChart>
+          </ResponsiveContainer>
+          <p className="text-[11px] text-gray-400 mt-1">Net benefit at each "treat if risk &gt; threshold" cutoff vs. treating everyone or no one.</p>
+        </div>
+      )}
+
+      <StaticConfusionMatrix metrics={metrics} />
+      <PerClassBreakdown metrics={metrics} />
+    </div>
+  );
+}
+
+function ConfusionCell({ label, value, color }) {
+  return (
+    <div className="rounded-lg p-3 text-center" style={{ background: `${color}15` }}>
+      <div className="text-xl font-bold" style={{ color }}>{value}</div>
+      <div className="text-[10px] text-gray-500">{label}</div>
+    </div>
+  );
+}
+
+function StaticConfusionMatrix({ metrics }) {
+  return (
+    <div>
+      <h3 className="font-semibold text-sm text-black-text mb-3">Confusion Matrix (at training threshold)</h3>
+      {metrics.confusion_matrix_values?.length > 0 ? (() => {
+        const labels = metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i));
+        const maxVal = Math.max(1, ...metrics.confusion_matrix_values.flat());
+        return (
+          <div className="overflow-x-auto">
+            <table className="border-collapse">
+              <thead>
+                <tr>
+                  <th className="p-2"></th>
+                  <th colSpan={labels.length} className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide pb-1">Predicted</th>
+                </tr>
+                <tr>
+                  <th className="p-2"></th>
+                  {labels.map(l => (
+                    <th key={l} className="px-3 py-1.5 text-xs font-semibold text-gray-600 text-center">{l}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {metrics.confusion_matrix_values.map((row, i) => (
+                  <tr key={i}>
+                    {i === 0 && (
+                      <th rowSpan={metrics.confusion_matrix_values.length} className="pr-2 text-[11px] font-semibold text-gray-400 uppercase tracking-wide [writing-mode:vertical-rl] rotate-180">Actual</th>
+                    )}
+                    {row.map((val, j) => {
+                      const intensity = val / maxVal;
+                      return (
+                        <td
+                          key={j}
+                          className="w-16 h-14 text-center text-sm font-bold border border-white"
+                          style={{
+                            background: `rgba(124, 58, 237, ${0.08 + intensity * 0.72})`,
+                            color: intensity > 0.5 ? '#fff' : '#1a1a1a'
+                          }}
+                          title={`Actual ${labels[i]}, Predicted ${labels[j]}: ${val}`}
+                        >
+                          {val}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      })() : (
+        <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>
+      )}
+    </div>
+  );
+}
+
+function PerClassBreakdown({ metrics }) {
+  if (!(metrics.confusion_matrix_values?.length > 1)) return null;
+  return (
+    <div>
+      <h3 className="font-semibold text-sm text-black-text mb-3">Per-Class Breakdown</h3>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-[11px] font-semibold text-gray-400 uppercase tracking-wide">
+              <th className="pb-2 pr-3">Class</th>
+              <th className="pb-2 pr-3 text-right">Precision</th>
+              <th className="pb-2 pr-3 text-right">Recall</th>
+              <th className="pb-2 pr-3 text-right">F1</th>
+              <th className="pb-2 text-right">Support</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {computePerClassMetrics(
+              metrics.confusion_matrix_values,
+              metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i))
+            ).map(c => (
+              <tr key={c.label}>
+                <td className="py-1.5 pr-3 font-medium text-black-text">{c.label}</td>
+                <td className="py-1.5 pr-3 text-right">{c.precision != null ? `${(c.precision * 100).toFixed(1)}%` : 'N/A'}</td>
+                <td className="py-1.5 pr-3 text-right">{c.recall != null ? `${(c.recall * 100).toFixed(1)}%` : 'N/A'}</td>
+                <td className="py-1.5 pr-3 text-right">{c.f1 != null ? `${(c.f1 * 100).toFixed(1)}%` : 'N/A'}</td>
+                <td className="py-1.5 text-right text-gray-500">{c.support}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── Calibration tab ─────────────────────────
+function CalibrationTab({ metrics, calibration, hasData }) {
+  // Correct, class-count-aware "no-skill" baseline: always predicting the
+  // class priors scores 1 - Σp_k², not a hardcoded 0.25 — that constant only
+  // holds for a 2-class problem under the binary Brier definition.
+  const baseline = metrics.test_brier_baseline ?? (
+    metrics.confusion_matrix_values?.length > 0
+      ? (() => {
+          const totals = metrics.confusion_matrix_values.map(row => row.reduce((a, b) => a + b, 0));
+          const n = totals.reduce((a, b) => a + b, 0);
+          if (!n) return null;
+          const priors = totals.map(t => t / n);
+          return 1 - priors.reduce((a, p) => a + p * p, 0);
+        })()
+      : null
+  );
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-3">Brier Score</h3>
+        <div className="bg-gray-50 rounded-lg p-4 flex items-center gap-6 text-sm">
+          <div>
+            <div className="text-gray-400 text-[11px] uppercase tracking-wide">Model</div>
+            <div className="font-bold text-lg text-black-text">{metrics.brier_score != null ? metrics.brier_score.toFixed(3) : 'N/A'}</div>
+          </div>
+          <div>
+            <div className="text-gray-400 text-[11px] uppercase tracking-wide">No-skill baseline</div>
+            <div className="font-bold text-lg text-gray-500">{baseline != null ? baseline.toFixed(3) : 'N/A'}</div>
+          </div>
+          {metrics.brier_score != null && baseline != null && (
+            <div className={`text-xs font-semibold ${metrics.brier_score < baseline ? 'text-green' : 'text-amber'}`}>
+              {metrics.brier_score < baseline ? 'Better than no-skill' : 'At or worse than no-skill'}
+            </div>
+          )}
+        </div>
+        <p className="text-[11px] text-gray-400 mt-1">Lower is better calibrated. Baseline = always predicting the class priors (1 − Σ prior²) — not the binary 0.25 constant, which only applies to a 2-class problem.</p>
+      </div>
+
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-2">Reliability Diagram{calibration ? '' : ' — not available'}</h3>
+        {hasData && calibration?.length > 0 ? (
+          <ResponsiveContainer width="100%" height={240}>
+            <ComposedChart margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+              <XAxis dataKey="meanPredicted" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} label={{ value: 'Mean Predicted Probability', position: 'insideBottom', offset: -5, fontSize: 11 }} />
+              <YAxis dataKey="observedFrequency" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} label={{ value: 'Observed Frequency', angle: -90, position: 'insideLeft', fontSize: 11 }} />
+              <RechartsTooltip formatter={(v) => v.toFixed(3)} />
+              <ReferenceLine segment={[{ x: 0, y: 0 }, { x: 1, y: 1 }]} stroke="#d1d5db" strokeDasharray="4 4" />
+              <Line data={calibration} dataKey="observedFrequency" stroke="#0D9488" strokeWidth={2} dot={{ r: 4 }} isAnimationActive={false} />
+            </ComposedChart>
+          </ResponsiveContainer>
+        ) : (
+          <p className="text-sm text-gray-400">Needs raw per-sample test predictions — retrain to see this.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── Stability tab ─────────────────────────
+function StabilityTab({ model, metrics }) {
+  const foldAucs = metrics.fold_aucs;
+  const foldData = foldAucs?.length > 0 ? foldAucs.map((auc, i) => ({ fold: `Fold ${i + 1}`, auc })) : null;
+  const meanFoldAuc = foldData ? foldData.reduce((a, d) => a + d.auc, 0) / foldData.length : null;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-2">Per-Fold AUC</h3>
+        {foldData ? (
+          <>
+            <ResponsiveContainer width="100%" height={200}>
+              <ScatterChart margin={{ top: 5, right: 20, bottom: 5, left: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#f0f0f0" />
+                <XAxis dataKey="fold" type="category" fontSize={11} />
+                <YAxis dataKey="auc" type="number" domain={[0, 1]} tickFormatter={v => v.toFixed(1)} fontSize={11} />
+                <RechartsTooltip formatter={(v) => v.toFixed(3)} />
+                <ReferenceLine y={meanFoldAuc} stroke="#7C3AED" strokeDasharray="4 4" label={{ value: `mean ${meanFoldAuc.toFixed(2)}`, fontSize: 10, fill: '#7C3AED' }} />
+                <Scatter data={foldData} fill="#7C3AED" />
+              </ScatterChart>
+            </ResponsiveContainer>
+            <p className="text-[11px] text-gray-400 mt-1">
+              Range: {Math.min(...foldAucs).toFixed(3)}–{Math.max(...foldAucs).toFixed(3)}. A single OOF AUC hides this spread — a wide range means performance is unstable across folds.
+            </p>
+          </>
+        ) : (
+          <p className="text-sm text-gray-400">Not available for this model (ensembles, and a few base-model types, don't track per-fold AUC) — retrain a tree/linear base model to see this.</p>
+        )}
+      </div>
+
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-3">OOF vs. Test AUC</h3>
+        <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
+          <div className="flex justify-between">
+            <span className="text-gray-muted">OOF AUC (cross-validated):</span>
+            <span className="font-medium text-black-text flex items-center">
+              {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : 'N/A'}
+              {isAucSuspicious(model.oof_auc) && <AucWarningBadge />}
+            </span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-muted">Test AUC (held-out):</span>
+            <span className="font-medium text-black-text flex items-center">
+              {model.test_auc !== 'N/A' ? `${model.test_auc}%` : 'N/A'}
+              {isAucSuspicious(model.test_auc) && <AucWarningBadge />}
+            </span>
+          </div>
+          {model.oof_auc !== 'N/A' && model.test_auc !== 'N/A' && Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)) >= 10 && (
+            <div className="text-[11px] text-amber flex items-center gap-1.5 pt-1">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+              Test and OOF AUC differ by {Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)).toFixed(1)} points — worth double-checking for overfitting.
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ───────────────────────── Features tab ─────────────────────────
+function FeaturesTab({ model }) {
+  const navigate = useNavigate();
+  const featureNames = model.feature_names || [];
+  return (
+    <div className="space-y-4">
+      <div className="bg-gray-50 rounded-lg p-4 flex items-center justify-between">
+        <div>
+          <div className="text-sm font-medium text-black-text">{model.features} features used</div>
+          <div className="text-xs text-gray-500 mt-0.5">Feature importance (SHAP) is computed on demand in Explainability, not cached per model.</div>
+        </div>
+        <button
+          onClick={() => navigate('/explainability', { state: { preselectedModel: model.id } })}
+          className="flex items-center gap-2 px-4 py-2 rounded-lg bg-purple-primary text-white text-sm font-medium hover:shadow-lg transition-all flex-shrink-0"
+        >
+          <Eye className="w-4 h-4" />
+          View Full Explainability →
+        </button>
+      </div>
+      {featureNames.length > 0 && (
+        <div>
+          <h3 className="font-semibold text-sm text-black-text mb-2">Feature Names</h3>
+          <div className="flex flex-wrap gap-1.5">
+            {featureNames.map(f => (
+              <span key={f} className="px-2 py-1 rounded-md bg-gray-100 text-xs text-gray-600">{f}</span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ───────────────────────── Reproducibility tab ─────────────────────────
+function ReproducibilityTab({ model }) {
+  const [copied, setCopied] = useState(false);
+  const roundedParams = Object.fromEntries(
+    Object.entries(model.hyperparameters || {}).map(([k, v]) => [k, typeof v === 'number' ? Math.round(v * 10000) / 10000 : v])
+  );
+  const copyJson = () => {
+    navigator.clipboard?.writeText(JSON.stringify(roundedParams, null, 2));
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h3 className="font-semibold text-sm text-black-text mb-3">Training Information</h3>
+        <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
+          <div className="flex justify-between">
+            <span className="text-gray-muted">Training Samples:</span>
+            <span className="font-medium text-black-text">{model.samples}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-muted">Features:</span>
+            <span className="font-medium text-black-text">{model.features}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-muted">Algorithm:</span>
+            <span className="font-medium text-black-text">{model.algorithm}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-gray-muted">Version:</span>
+            <span className="font-medium text-black-text">{model.version}</span>
+          </div>
+        </div>
+      </div>
+
+      {Object.keys(roundedParams).length > 0 && (
+        <div>
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-semibold text-sm text-black-text">Hyperparameters</h3>
+            <button onClick={copyJson} className="text-xs text-purple-primary font-medium hover:underline">
+              {copied ? 'Copied!' : 'Copy as JSON'}
+            </button>
+          </div>
+          <div className="bg-gray-50 rounded-lg p-4 grid grid-cols-2 gap-2 text-sm">
+            {Object.entries(roundedParams).map(([key, value]) => (
+              <div key={key} className="flex justify-between gap-2">
+                <span className="text-gray-muted truncate" title={key}>{key}:</span>
+                <span className="font-medium text-black-text text-right truncate" title={String(value)}>{String(value)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

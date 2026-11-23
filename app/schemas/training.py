@@ -232,6 +232,18 @@ class ModelEvaluationResponse(BaseModel):
     test_samples: Optional[int] = None
     feature_count: Optional[int] = None
     calibration_data: Optional[Dict] = None
+    # Raw per-sample predictions — the single source the frontend derives
+    # ROC/PR curves, the calibration plot, the threshold-slider confusion
+    # matrix, score-distribution histograms, and the decision curve from,
+    # instead of each needing its own bespoke backend computation.
+    test_y_true: Optional[List[str]] = None
+    test_y_proba: Optional[List[Any]] = None  # List[float] (binary) or List[List[float]] (multiclass)
+    test_proba_classes: Optional[List[str]] = None  # column order for multiclass test_y_proba
+    test_brier_baseline: Optional[float] = None  # class-count-aware "no-skill" baseline
+    oof_y_true: Optional[List[str]] = None
+    oof_y_proba: Optional[List[Any]] = None  # aligned to oof_predictions on the model-list response
+    oof_proba_classes: Optional[List[str]] = None  # column order for oof_y_proba (not always == test_proba_classes)
+    fold_aucs: Optional[List[float]] = None  # per-CV-fold held-out AUC, for a stability chart
 
 
 class ModelComparisonRequest(BaseModel):

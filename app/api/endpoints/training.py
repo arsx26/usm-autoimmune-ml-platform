@@ -641,6 +641,42 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
                 result['confusion_matrix_values'] = cm_arr.tolist()
                 result['confusion_matrix_labels'] = [str(l) for l in _cm_labels]
                 logger.info(f"Accuracy: {result['test_accuracy']:.4f}, Specificity: {result['test_specificity']:.4f}")
+
+                # ── Raw test predictions ──────────────────────────────────
+                # The single source for ROC/PR curves, the calibration plot,
+                # the threshold-slider confusion matrix, score-distribution
+                # histograms and the decision curve — all derived client-side
+                # from (y_true, y_proba) instead of each needing its own
+                # bespoke server-side computation.
+                if hasattr(_test_model, 'predict_proba'):
+                    _test_proba_raw = _test_model.predict_proba(_X_test_eval)
+                elif hasattr(_test_model, 'decision_function'):
+                    _decision = np.asarray(_test_model.decision_function(_X_test_eval))
+                    _test_proba_raw = 1 / (1 + np.exp(-_decision)) if _decision.ndim == 1 else None
+                else:
+                    _test_proba_raw = None
+
+                if _test_proba_raw is not None:
+                    _test_proba_raw = np.asarray(_test_proba_raw)
+                    result['test_y_true'] = [str(v) for v in pd.Series(y_test).tolist()]
+                    result['test_y_proba'] = np.round(_test_proba_raw, 4).tolist()
+                    # Binary decision_function path yields a 1D array (prob of
+                    # the positive/second class) with no column labels of its own.
+                    result['test_proba_classes'] = [str(l) for l in _cm_labels] if _test_proba_raw.ndim > 1 else None
+
+                    # Class-count-aware "no-skill" Brier baseline: always
+                    # predicting the class priors, not a hardcoded 0.25, which
+                    # only holds for a 2-class problem.
+                    _priors = pd.Series(y_test).value_counts(normalize=True)
+                    result['test_brier_baseline'] = float(1 - np.sum(_priors.values ** 2))
+
+                # ── OOF labels, paired with the oof_predictions already kept
+                # for ensemble stacking. Class order follows np.unique(y_train)
+                # (ascending), which is what sklearn's predict_proba columns
+                # follow during the CV loop — not necessarily identical to
+                # _cm_labels above, which is test-set-derived.
+                result['oof_y_true'] = [str(v) for v in pd.Series(y_train).tolist()]
+                result['oof_proba_classes'] = [str(l) for l in sorted(pd.Series(y_train).unique().tolist())]
             except Exception as _e:
                 logger.warning(f"Could not compute accuracy/specificity: {_e}")
         # ─────────────────────────────────────────────────────────────────────
@@ -673,6 +709,15 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
             'n_features': int(len(X_train.columns)) if hasattr(X_train, 'columns') else int(len(feature_names)),
             'confusion_matrix_values': result.get('confusion_matrix_values'),
             'confusion_matrix_labels': result.get('confusion_matrix_labels'),
+            # Raw predictions + stability data for ROC/PR/calibration/decision
+            # curve and the per-fold AUC chart — see the block above.
+            'test_y_true': result.get('test_y_true'),
+            'test_y_proba': result.get('test_y_proba'),
+            'test_proba_classes': result.get('test_proba_classes'),
+            'test_brier_baseline': result.get('test_brier_baseline'),
+            'oof_y_true': result.get('oof_y_true'),
+            'oof_proba_classes': result.get('oof_proba_classes'),
+            'fold_aucs': result.get('fold_aucs'),
         }
         
         # Sanitize for JSON (handle NaN/Inf)
@@ -1111,6 +1156,18 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
         _ens_cm_labels = sorted(set(pd.Series(y_test).unique().tolist()) | set(pd.Series(ensemble_test_pred).tolist()))
         _ens_cm_arr = _ens_cm(y_test, ensemble_test_pred, labels=_ens_cm_labels)
 
+        # Raw predictions — same purpose as the base-model block above: the
+        # single source for ROC/PR/calibration/threshold-slider/decision curve.
+        _ens_proba_arr = np.asarray(ensemble_test_proba)
+        _ens_test_y_true = [str(v) for v in pd.Series(y_test).tolist()]
+        _ens_test_y_proba = np.round(_ens_proba_arr, 4).tolist()
+        _ens_proba_classes = [str(l) for l in _ens_cm_labels] if _ens_proba_arr.ndim > 1 else None
+        _ens_priors = pd.Series(y_test).value_counts(normalize=True)
+        _ens_brier_baseline = float(1 - np.sum(_ens_priors.values ** 2))
+        _ens_oof_y_true = [str(v) for v in pd.Series(y_train).tolist()]
+        _ens_oof_proba_classes = [str(l) for l in sorted(pd.Series(y_train).unique().tolist())]
+        _ens_oof_y_proba = np.round(np.asarray(ensemble_oof_proba), 4).tolist()
+
         # Normalize model name keys (may be ModelName enums)
         _bm_names_str = [k.value if hasattr(k, 'value') else str(k) for k in oof_predictions.keys()]
 
@@ -1125,6 +1182,18 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             'test_recall': float(ensemble_test_recall),
             'test_f1': float(ensemble_test_f1),
             'test_accuracy': float(ensemble_test_accuracy),
+            # Standard key — /models/{id}/metrics reads test_brier_score for
+            # every model type; it was only ever written as
+            # ensemble_test_brier_score below, so ensemble Brier always read
+            # as missing/0 in Full Metrics.
+            'test_brier_score': float(ensemble_test_brier),
+            'test_brier_baseline': _ens_brier_baseline,
+            'test_y_true': _ens_test_y_true,
+            'test_y_proba': _ens_test_y_proba,
+            'test_proba_classes': _ens_proba_classes,
+            'oof_y_true': _ens_oof_y_true,
+            'oof_proba_classes': _ens_oof_proba_classes,
+            'oof_predictions': _ens_oof_y_proba,
             'train_samples': int(len(y_train)),
             'test_samples': int(len(y_test)),
             'n_features': int(len(feature_names) if feature_names else 0),
@@ -2008,7 +2077,17 @@ async def get_model_metrics(
         train_samples=result.get('train_samples'),
         test_samples=result.get('test_samples'),
         feature_count=result.get('n_features'),
-        calibration_data=result.get('calibration_data')
+        calibration_data=result.get('calibration_data'),
+        test_y_true=result.get('test_y_true'),
+        test_y_proba=result.get('test_y_proba'),
+        test_proba_classes=result.get('test_proba_classes'),
+        test_brier_baseline=result.get('test_brier_baseline'),
+        oof_y_true=result.get('oof_y_true'),
+        # oof_predictions was already kept (for ensemble stacking) but never
+        # exposed via this endpoint — reuse it rather than storing it twice.
+        oof_y_proba=result.get('oof_predictions'),
+        oof_proba_classes=result.get('oof_proba_classes'),
+        fold_aucs=result.get('fold_aucs')
     )
     
     return evaluation
