@@ -1115,6 +1115,7 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             'n_features': int(len(feature_names) if feature_names else 0),
             'feature_names': list(feature_names) if feature_names else [],
             'base_model_job_ids': list(base_model_jobs),
+            'meta_learner_type': meta_learner_type,
             # Ensemble-specific extras
             'ensemble_oof_auc': float(ensemble_oof_auc),
             'ensemble_test_auc': float(ensemble_test_auc),
@@ -1790,7 +1791,8 @@ async def list_trained_models(
                     artifact_path=result.get('model_artifact_path', ''),
                     feature_names=feature_names_list,
                     base_model_ids=result.get('base_model_job_ids') or job.params.get('base_model_jobs', []) or [],
-                    in_ensemble=(model_type_str == 'ensemble')
+                    in_ensemble=(model_type_str == 'ensemble'),
+                    meta_learner_type=result.get('meta_learner_type') if model_type_str == 'ensemble' else None
                 )
                 models.append(model_info)
             except Exception as e:

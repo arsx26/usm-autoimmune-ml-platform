@@ -16,8 +16,6 @@ import {
   Search,
   Filter,
   ArrowDown,
-  Beaker,
-  GitBranch,
   X,
   HelpCircle,
   Loader2,
@@ -29,6 +27,16 @@ import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
 import { mlAPI, authAPI } from '../services/api';
 import { trainingAPI } from '../services/api-complete';
+
+const META_LEARNER_LABELS = {
+  logistic_regression: 'Logistic Regression',
+  xgboost: 'XGBoost',
+  lightgbm: 'LightGBM',
+  random_forest: 'Random Forest',
+  mlp: 'Neural Network (MLP)',
+  ridge: 'Ridge',
+  elastic_net: 'Elastic Net'
+};
 
 export default function ModelRegistryPage() {
   const navigate = useNavigate();
@@ -42,18 +50,9 @@ export default function ModelRegistryPage() {
   const [expandedModels, setExpandedModels] = useState(new Set());
   const [selectedModel, setSelectedModel] = useState(null);
   const [modelMetrics, setModelMetrics] = useState(null);
-  const [syncing, setSyncing] = useState(false);
-  const [syncSuccess, setSyncSuccess] = useState(null);
-  
+
   // Training progress state
   const [activeTrainingRun, setActiveTrainingRun] = useState(null);
-  
-  // Ensemble builder state
-  const [showEnsembleBuilder, setShowEnsembleBuilder] = useState(false);
-  const [selectedBaseModels, setSelectedBaseModels] = useState([]);
-  const [datasetId, setDatasetId] = useState('');
-  const [ensembleTraining, setEnsembleTraining] = useState(false);
-  const [ensembleError, setEnsembleError] = useState(null);
 
   // Compare selection state
   const [compareSelection, setCompareSelection] = useState(new Set());
@@ -105,6 +104,14 @@ export default function ModelRegistryPage() {
     setLoading(true);
     setError(null);
     try {
+      // Reconcile the registry against MinIO storage first, silently — a
+      // background consistency step, not a user-facing action.
+      try {
+        await mlAPI.syncModelsFromMinIO();
+      } catch (syncErr) {
+        console.error('[ModelRegistry] Background MinIO sync failed:', syncErr);
+      }
+
       const data = await mlAPI.getModels();
       
       // Map API response to UI format
@@ -128,6 +135,7 @@ export default function ModelRegistryPage() {
         features: model.feature_count || 0,
         inEnsemble: model.in_ensemble || false,
         baseModelIds: model.base_model_ids || [],
+        metaLearnerType: model.meta_learner_type || null,
         hyperparameters: model.hyperparameters || {}
       }));
       
@@ -172,81 +180,6 @@ export default function ModelRegistryPage() {
     }
   };
 
-  // Handle base model selection for ensemble
-  const toggleBaseModelSelection = (modelId) => {
-    setSelectedBaseModels(prev => 
-      prev.includes(modelId) 
-        ? prev.filter(id => id !== modelId)
-        : [...prev, modelId]
-    );
-  };
-
-  // Sync models from MinIO
-  const handleSyncFromMinIO = async () => {
-    setSyncing(true);
-    setSyncSuccess(null);
-    setError(null);
-
-    try {
-      console.log('[ModelRegistry] Syncing models from MinIO...');
-      const result = await mlAPI.syncModelsFromMinIO();
-      console.log('[ModelRegistry] Sync result:', result);
-      
-      setSyncSuccess(result.message || `Synced ${result.synced_count} models from MinIO`);
-      
-      // Show success message
-      alert(`✅ ${result.message}\n\nSynced: ${result.synced_count} models\nSkipped: ${result.skipped_count} models\nErrors: ${result.error_count} models`);
-      
-      // Refresh models list
-      await fetchModels();
-      
-      // Clear success message after 5 seconds
-      setTimeout(() => setSyncSuccess(null), 5000);
-    } catch (err) {
-      console.error('[ModelRegistry] Sync error:', err);
-      setError(err.message || 'Failed to sync models from MinIO');
-      alert(`❌ Failed to sync models: ${err.message}`);
-    } finally {
-      setSyncing(false);
-    }
-  };
-
-  // Train ensemble
-  const handleTrainEnsemble = async () => {
-    if (selectedBaseModels.length < 2) {
-      setEnsembleError('Please select at least 2 base models');
-      return;
-    }
-    
-    if (!datasetId.trim()) {
-      setEnsembleError('Please enter a dataset ID');
-      return;
-    }
-
-    setEnsembleTraining(true);
-    setEnsembleError(null);
-
-    try {
-      const response = await mlAPI.trainEnsemble({
-        dataset_id: datasetId,
-        base_model_jobs: selectedBaseModels
-      });
-      
-      alert(`Ensemble training started!\nJob ID: ${response.job_id}\nStatus: ${response.status}`);
-      setShowEnsembleBuilder(false);
-      setSelectedBaseModels([]);
-      setDatasetId('');
-      
-      // Refresh models after a delay
-      setTimeout(() => fetchModels(), 2000);
-    } catch (err) {
-      console.error('Error training ensemble:', err);
-      setEnsembleError(err.message || 'Failed to start ensemble training');
-    } finally {
-      setEnsembleTraining(false);
-    }
-  };
-
   // Separate base learners from ensemble
   const baseLearners = models.filter(m => m.modelType === 'base_model');
   const ensembleModels = models.filter(m => m.modelType === 'ensemble');
@@ -260,9 +193,10 @@ export default function ModelRegistryPage() {
   });
 
   const promotedCount = models.filter(m => m.status === 'promoted').length;
-  const avgAccuracy = models.length > 0 
-    ? (models.reduce((sum, m) => sum + parseFloat(m.accuracy), 0) / models.length).toFixed(1)
-    : '0.0';
+  const validAucValues = models.filter(m => m.accuracy !== 'N/A').map(m => parseFloat(m.accuracy));
+  const avgAuc = validAucValues.length > 0
+    ? (validAucValues.reduce((sum, v) => sum + v, 0) / validAucValues.length).toFixed(1)
+    : 'N/A';
 
   // Loading state
   if (loading) {
@@ -305,7 +239,7 @@ export default function ModelRegistryPage() {
       <div className="flex-1 flex flex-col" style={{ background: '#FFFFFF' }}>
       <PageHeader title="Model Registry" subtitle="Registry" user={user} />
       <ModelingStepsNav />
-      <div className="min-h-screen flex flex-col" style={{ background: '#FFFFFF', zoom: 0.75 }}>
+      <div className="min-h-screen flex flex-col" style={{ background: '#FFFFFF', zoom: 0.85 }}>
         {/* Action Bar */}
         <div className="px-6 py-4 bg-white/60 backdrop-blur-sm border-b border-white/40">
           <div>
@@ -324,30 +258,6 @@ export default function ModelRegistryPage() {
                     Compare {compareSelection.size} →
                   </button>
                 )}
-                {syncSuccess !== null && (
-                  <span className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-green-dim text-green text-sm font-medium">
-                    <CheckCircle className="w-3.5 h-3.5" />
-                    {syncSuccess}
-                  </span>
-                )}
-                <button
-                  onClick={handleSyncFromMinIO}
-                  disabled={syncing}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-purple-primary/20 bg-white/80 text-purple-primary hover:bg-purple-dim transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                  title="Sync models from MinIO storage"
-                >
-                  {syncing ? (
-                    <>
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                      Syncing...
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-4 h-4" />
-                      Sync from MinIO
-                    </>
-                  )}
-                </button>
                 <button
                   onClick={fetchModels}
                   className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-purple-primary/20 bg-white/80 text-purple-primary hover:bg-purple-dim transition-colors text-sm font-medium"
@@ -355,50 +265,34 @@ export default function ModelRegistryPage() {
                   <RefreshCw className="w-4 h-4" />
                   Refresh
                 </button>
-                <button
-                  onClick={() => setShowEnsembleBuilder(true)}
-                  disabled={baseLearners.length < 2}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-purple-primary/20 bg-white/80 text-purple-primary hover:bg-purple-dim transition-colors text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-                  title={baseLearners.length < 2 ? 'Need at least 2 base learners' : 'Build ensemble from base learners'}
-                >
-                  <Sparkles className="w-4 h-4" />
-                  Build Ensemble
-                </button>
-                <button
-                  onClick={() => navigate('/training')}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-purple-primary text-white hover:shadow-lg transition-all text-sm font-medium"
-                >
-                  <Zap className="w-4 h-4" />
-                  Train New Model
-                </button>
               </div>
             </div>
 
             {/* Stats */}
             <div className="grid grid-cols-4 gap-4">
-              <StatCard 
-                icon={Layers} 
-                label="Total Models" 
-                value={models.length} 
-                color="purple" 
+              <StatCard
+                icon={Layers}
+                label="Total Models"
+                value={models.length}
+                color="purple"
               />
-              <StatCard 
-                icon={CheckCircle} 
-                label="Base Learners" 
-                value={baseLearners.length} 
-                color="blue" 
+              <StatCard
+                icon={CheckCircle}
+                label="Base Learners"
+                value={baseLearners.length}
+                color="blue"
               />
-              <StatCard 
-                icon={Sparkles} 
-                label="Ensemble Models" 
-                value={ensembleModels.length} 
-                color="green" 
+              <StatCard
+                icon={Sparkles}
+                label="Ensemble Models"
+                value={ensembleModels.length}
+                color="green"
               />
-              <StatCard 
-                icon={BarChart3} 
-                label="Avg Accuracy" 
-                value={`${avgAccuracy}%`} 
-                color="amber" 
+              <StatCard
+                icon={BarChart3}
+                label="Avg AUC"
+                value={avgAuc === 'N/A' ? 'N/A' : `${avgAuc}%`}
+                color="amber"
               />
             </div>
           </div>
@@ -447,9 +341,10 @@ export default function ModelRegistryPage() {
                 </div>
                 <div className="p-5 space-y-3">
                   {ensembleModels.map(model => (
-                    <ModelCard 
-                      key={model.id} 
-                      model={model} 
+                    <ModelCard
+                      key={model.id}
+                      model={model}
+                      allModels={models}
                       onViewMetrics={fetchModelMetrics}
                       isEnsemble={true}
                       trainingJob={findTrainingJob(model.algorithm)}
@@ -541,26 +436,6 @@ export default function ModelRegistryPage() {
           }}
         />
       )}
-
-      {/* Ensemble Builder Modal */}
-      {showEnsembleBuilder && (
-        <EnsembleBuilderModal
-          baseLearners={baseLearners}
-          selectedModels={selectedBaseModels}
-          onToggleModel={toggleBaseModelSelection}
-          datasetId={datasetId}
-          onDatasetIdChange={setDatasetId}
-          onTrain={handleTrainEnsemble}
-          onClose={() => {
-            setShowEnsembleBuilder(false);
-            setSelectedBaseModels([]);
-            setDatasetId('');
-            setEnsembleError(null);
-          }}
-          isTraining={ensembleTraining}
-          error={ensembleError}
-        />
-      )}
       </div>
     </DashboardLayout>
   );
@@ -622,7 +497,7 @@ const algorithmInfo = {
 };
 
 // Model Card Component
-function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
+function ModelCard({ model, allModels, onViewMetrics, isEnsemble, trainingJob, onClickTraining, isExpanded, onToggle, isCompareSelected, onToggleCompare }) {
   const isTraining = trainingJob && (trainingJob.status === 'queued' || trainingJob.status === 'running');
   const statusConfig = {
     promoted: { color: 'text-green', bg: 'bg-green-dim', label: 'Promoted' },
@@ -634,6 +509,25 @@ function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTrain
     if (!dt) return 'N/A';
     return new Date(dt).toLocaleDateString(undefined, { dateStyle: 'medium' });
   };
+
+  // For an ensemble, resolve which base learners it was stacked from and
+  // which meta-learner combined them — otherwise every ensemble card reads
+  // as the same generic "stacking_ensemble" with nothing to tell them apart.
+  const baseModelNames = isEnsemble
+    ? (model.baseModelIds || [])
+        .map(id => (allModels || []).find(m => m.id === id))
+        .filter(Boolean)
+        .map(m => m.algorithm)
+    : [];
+  const metaLearnerLabel = isEnsemble && model.metaLearnerType
+    ? (META_LEARNER_LABELS[model.metaLearnerType] || model.metaLearnerType)
+    : null;
+  const displayName = isEnsemble ? 'Stacking Ensemble' : model.name;
+  const displaySubtitle = isEnsemble
+    ? [baseModelNames.length > 0 ? baseModelNames.join(' + ') : null, metaLearnerLabel ? `${metaLearnerLabel} meta` : null]
+        .filter(Boolean)
+        .join(' → ') || 'Composition unavailable for this run'
+    : model.algorithm;
 
   return (
     <div className={`border rounded-xl overflow-hidden transition-all ${isEnsemble ? 'border-purple-200' : 'border-gray-100'}`}>
@@ -654,7 +548,7 @@ function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTrain
 
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <span className="font-syne text-sm font-bold text-black-text truncate">{model.name}</span>
+            <span className="font-syne text-sm font-bold text-black-text truncate">{displayName}</span>
             {isTraining ? (
               <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-amber-dim text-amber flex items-center gap-1 flex-shrink-0">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />
@@ -666,14 +560,16 @@ function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTrain
               </span>
             )}
           </div>
-          <div className="text-[11px] text-gray-400 mt-0.5">{model.algorithm}</div>
+          <div className="text-[11px] text-gray-400 mt-0.5 truncate" title={displaySubtitle}>{displaySubtitle}</div>
         </div>
 
         {/* Summary metrics */}
         <div className="flex items-center gap-4 flex-shrink-0 text-sm mr-2">
           <div className="text-right">
             <div className="text-[11px] text-gray-400">AUC</div>
-            <div className="font-bold text-purple-primary">{model.oof_auc ? (model.oof_auc * 100).toFixed(1) + '%' : model.accuracy + '%'}</div>
+            <div className="font-bold text-purple-primary">
+              {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : model.accuracy !== 'N/A' ? `${model.accuracy}%` : 'N/A'}
+            </div>
           </div>
           {model.createdAt && (
             <div className="text-right hidden sm:block">
@@ -698,9 +594,9 @@ function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTrain
         <div className="px-4 py-3 border-t border-gray-100 bg-gray-50/50">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3">
             {[
-              { label: 'OOF AUC (CV)', value: model.oof_auc ? (model.oof_auc * 100).toFixed(2) + '%' : null },
-              { label: 'Test AUC', value: model.test_auc ? (model.test_auc * 100).toFixed(2) + '%' : null },
-              { label: 'Accuracy', value: model.accuracy ? model.accuracy + '%' : null },
+              { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : null },
+              { label: 'Test AUC', value: model.test_auc !== 'N/A' ? `${model.test_auc}%` : null },
+              { label: 'Accuracy', value: model.accuracy !== 'N/A' ? `${model.accuracy}%` : null },
               { label: 'Precision', value: model.precision !== 'N/A' ? model.precision + '%' : null },
               { label: 'Recall',    value: model.recall !== 'N/A' ? model.recall + '%' : null },
               { label: 'F1 Score',  value: model.f1Score !== 'N/A' ? model.f1Score + '%' : null },
@@ -721,12 +617,6 @@ function ModelCard({ model, onViewMetrics, isEnsemble, trainingJob, onClickTrain
               Full Metrics
             </button>
           </div>
-          {isEnsemble && model.baseModelIds?.length > 0 && (
-            <div className="mt-2 pt-2 border-t border-gray-100 flex items-center gap-1.5 text-sm text-purple-primary">
-              <GitBranch className="w-3 h-3" />
-              Uses {model.baseModelIds.length} base learners
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -860,227 +750,6 @@ function MetricBox({ label, value }) {
     <div className="bg-white border border-gray-200 rounded-lg p-3">
       <div className="text-sm text-gray-muted mb-1">{label}</div>
       <div className="font-syne text-2xl font-bold text-purple-primary">{value}</div>
-    </div>
-  );
-}
-
-// Ensemble Builder Modal
-function EnsembleBuilderModal({ 
-  baseLearners, 
-  selectedModels, 
-  onToggleModel, 
-  datasetId, 
-  onDatasetIdChange, 
-  onTrain, 
-  onClose, 
-  isTraining,
-  error 
-}) {
-  const allSelected = selectedModels.length === baseLearners.length && baseLearners.length > 0;
-  const someSelected = selectedModels.length > 0 && selectedModels.length < baseLearners.length;
-
-  const toggleSelectAll = () => {
-    if (allSelected) {
-      baseLearners.forEach(model => onToggleModel(model.id));
-    } else {
-      baseLearners.forEach(model => {
-        if (!selectedModels.includes(model.id)) {
-          onToggleModel(model.id);
-        }
-      });
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto">
-        <div className="px-6 py-5 border-b border-gray-200">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-primary to-purple-primary/80 flex items-center justify-center">
-                <Sparkles className="w-5 h-5 text-white" />
-              </div>
-              <div>
-                <h2 className="font-syne text-xl font-bold text-black-text">Build Ensemble Model</h2>
-                <p className="text-sm text-gray-muted mt-0.5">
-                  Combine base learners to create a more powerful meta-learner
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={onClose}
-              disabled={isTraining}
-              className="w-8 h-8 rounded-lg hover:bg-gray-100 flex items-center justify-center transition-colors disabled:opacity-50"
-            >
-              <X className="w-5 h-5 text-gray-muted" />
-            </button>
-          </div>
-        </div>
-
-        <div className="p-6 space-y-6">
-          {/* Info Banner */}
-          <div className="bg-purple-50 border border-purple-200 rounded-lg p-4">
-            <div className="flex gap-3">
-              <Beaker className="w-5 h-5 text-purple-primary flex-shrink-0 mt-0.5" />
-              <div className="text-sm">
-                <div className="font-semibold text-purple-primary mb-1">
-                  What is Stacking Ensemble?
-                </div>
-                <div className="text-gray-700 leading-relaxed">
-                  Stacking combines predictions from multiple base learners using a meta-learner. 
-                  The meta-learner learns which models to trust for different types of cases, 
-                  typically achieving higher accuracy than any individual model.
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Dataset ID Input */}
-          <div>
-            <label className="block text-sm font-semibold text-black-text mb-2">
-              Dataset ID <span className="text-red-500">*</span>
-            </label>
-            <input
-              type="text"
-              value={datasetId}
-              onChange={(e) => onDatasetIdChange(e.target.value)}
-              placeholder="Enter dataset ID (e.g., dataset_001)"
-              disabled={isTraining}
-              className="w-full px-4 py-2.5 rounded-lg border border-gray-300 focus:outline-none focus:border-purple-primary focus:ring-2 focus:ring-purple-primary/20 disabled:bg-gray-100 disabled:cursor-not-allowed"
-            />
-            <p className="text-sm text-gray-muted mt-1.5">
-              Use the same dataset ID that was used to train the base models
-            </p>
-          </div>
-
-          {/* Base Learner Selection */}
-          <div>
-            <div className="flex items-center justify-between mb-3">
-              <label className="block text-sm font-semibold text-black-text">
-                Select Base Learners <span className="text-red-500">*</span>
-                <span className="text-gray-muted font-normal ml-2">
-                  (minimum 2 required)
-                </span>
-              </label>
-              <button
-                onClick={toggleSelectAll}
-                disabled={isTraining || baseLearners.length === 0}
-                className="text-sm text-purple-primary hover:text-purple-primary/80 font-medium disabled:opacity-50"
-              >
-                {allSelected ? 'Deselect All' : 'Select All'}
-              </button>
-            </div>
-
-            <div className="border border-gray-200 rounded-lg max-h-[320px] overflow-y-auto">
-              {baseLearners.length === 0 ? (
-                <div className="p-8 text-center">
-                  <Brain className="w-12 h-12 text-gray-300 mx-auto mb-3" />
-                  <p className="text-sm text-gray-muted">No base learners available</p>
-                  <p className="text-sm text-gray-muted mt-1">Train some base models first</p>
-                </div>
-              ) : (
-                <div className="divide-y divide-gray-100">
-                  {baseLearners.map((model) => {
-                    const isSelected = selectedModels.includes(model.id);
-                    return (
-                      <label
-                        key={model.id}
-                        className={`flex items-center gap-3 p-4 hover:bg-gray-50 cursor-pointer transition-colors ${
-                          isSelected ? 'bg-purple-50/50' : ''
-                        } ${isTraining ? 'opacity-50 cursor-not-allowed' : ''}`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={isSelected}
-                          onChange={() => onToggleModel(model.id)}
-                          disabled={isTraining}
-                          className="w-4 h-4 text-purple-primary rounded border-gray-300 focus:ring-purple-primary"
-                        />
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 mb-1">
-                            <span className="font-medium text-sm text-black-text truncate">
-                              {model.name}
-                            </span>
-                            <span className="text-sm text-gray-muted">
-                              ({model.algorithm})
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-4 text-sm text-gray-muted">
-                            <span>Accuracy: <span className="font-medium text-purple-primary">{model.accuracy}%</span></span>
-                            <span>F1: {model.f1Score}%</span>
-                            <span>{model.samples} samples</span>
-                          </div>
-                        </div>
-                        {isSelected && (
-                          <CheckCircle className="w-5 h-5 text-purple-primary flex-shrink-0" />
-                        )}
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {selectedModels.length > 0 && (
-              <div className="mt-2 flex items-center gap-2 text-sm">
-                <div className="flex items-center gap-1.5 text-purple-primary">
-                  <CheckCircle className="w-4 h-4" />
-                  <span className="font-medium">{selectedModels.length} models selected</span>
-                </div>
-                {selectedModels.length < 2 && (
-                  <span className="text-amber-600 text-sm">• Need at least 2 models</span>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Error Message */}
-          {error && (
-            <div className="bg-red-50 border border-red-200 rounded-lg p-3 flex items-start gap-2">
-              <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-              <div className="text-sm text-red-700">{error}</div>
-            </div>
-          )}
-
-          {/* Actions */}
-          <div className="flex gap-3 pt-4 border-t border-gray-200">
-            <button
-              onClick={onClose}
-              disabled={isTraining}
-              className="flex-1 px-4 py-2.5 rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 transition-colors font-medium disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Cancel
-            </button>
-            <button
-              onClick={onTrain}
-              disabled={isTraining || selectedModels.length < 2 || !datasetId.trim()}
-              className="flex-1 px-4 py-2.5 rounded-lg bg-purple-primary text-white hover:shadow-lg transition-all font-medium disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2"
-            >
-              {isTraining ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  Training Ensemble...
-                </>
-              ) : (
-                <>
-                  <Sparkles className="w-4 h-4" />
-                  Train Ensemble
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Meta-learner Info */}
-          <div className="bg-gray-50 rounded-lg p-3 text-sm text-gray-600">
-            <div className="font-semibold text-black-text mb-1">ℹ️ Default Configuration</div>
-            <div className="space-y-0.5">
-              <div>• Meta-learner: Logistic Regression (optimized for stacking)</div>
-              <div>• CV Strategy: 5-fold stratified cross-validation</div>
-              <div>• Prediction method: Out-of-fold predictions (prevents overfitting)</div>
-            </div>
-          </div>
-        </div>
-      </div>
     </div>
   );
 }

@@ -187,6 +187,9 @@ class TrainedModelInfo(BaseModel):
     feature_count: int
     artifact_path: str  # MinIO path
     feature_names: Optional[List[str]] = None  # Feature names from training
+    base_model_ids: Optional[List[str]] = None  # ensemble only: job_ids of its base learners
+    in_ensemble: Optional[bool] = None
+    meta_learner_type: Optional[str] = None  # ensemble only: which meta-learner combined the base models
 
 
 class ModelListResponse(BaseModel):
