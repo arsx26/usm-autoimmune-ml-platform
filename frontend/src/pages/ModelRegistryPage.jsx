@@ -19,13 +19,51 @@ import {
   HelpCircle,
   Loader2,
   ChevronDown,
-  XCircle
+  XCircle,
+  AlertTriangle
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
 import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
 import { mlAPI, authAPI } from '../services/api';
 import { trainingAPI } from '../services/api-complete';
+
+// An AUC this close to perfect is more often a sign of data leakage
+// (e.g. a near-duplicate of the target leaking into features) than a
+// genuinely excellent model — flag it instead of presenting it like any
+// other strong score.
+const AUC_LEAKAGE_THRESHOLD = 99;
+const isAucSuspicious = (aucPctStr) => {
+  if (aucPctStr == null || aucPctStr === 'N/A') return false;
+  const v = parseFloat(aucPctStr);
+  return !isNaN(v) && v >= AUC_LEAKAGE_THRESHOLD;
+};
+
+// Derives per-class precision/recall/F1 from an NxN confusion matrix
+// (rows = actual, cols = predicted) — surfaces whether a rare class
+// (e.g. "Severe") is actually being caught, which a single macro-averaged
+// F1 score can hide completely.
+function computePerClassMetrics(matrix, labels) {
+  return labels.map((label, i) => {
+    const tp = matrix[i][i];
+    const predictedTotal = matrix.reduce((sum, row) => sum + row[i], 0);
+    const actualTotal = matrix[i].reduce((sum, v) => sum + v, 0);
+    const precision = predictedTotal > 0 ? tp / predictedTotal : null;
+    const recall = actualTotal > 0 ? tp / actualTotal : null;
+    const f1 = precision != null && recall != null && (precision + recall) > 0
+      ? (2 * precision * recall) / (precision + recall)
+      : null;
+    return { label, precision, recall, f1, support: actualTotal };
+  });
+}
+
+function AucWarningBadge() {
+  return (
+    <span title="Suspiciously high — check for data leakage" className="inline-flex items-center ml-1 align-middle">
+      <AlertTriangle className="w-3.5 h-3.5 text-amber" />
+    </span>
+  );
+}
 
 const META_LEARNER_LABELS = {
   logistic_regression: 'Logistic Regression',
@@ -597,6 +635,7 @@ function ModelRow({ model, allModels, onViewMetrics, onTogglePromotion, training
         <td className="px-4 py-3 text-gray-500 whitespace-nowrap">{model.trainedDate}</td>
         <td className="px-4 py-3 font-bold text-purple-primary whitespace-nowrap">
           {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : model.accuracy !== 'N/A' ? `${model.accuracy}%` : 'N/A'}
+          {isAucSuspicious(model.oof_auc !== 'N/A' ? model.oof_auc : model.accuracy) && <AucWarningBadge />}
         </td>
         <td className="px-4 py-3">
           {isTraining ? (
@@ -641,7 +680,10 @@ function ModelRow({ model, allModels, onViewMetrics, onTogglePromotion, training
                   <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Performance</div>
                   {metrics.map(m => (
                     <div key={m.label} className="flex items-center gap-3">
-                      <div className="w-24 flex-shrink-0 text-[11px] text-gray-500">{m.label}</div>
+                      <div className="w-24 flex-shrink-0 text-[11px] text-gray-500 flex items-center">
+                        {m.label}
+                        {m.label !== 'Accuracy' && isAucSuspicious(m.value) && <AucWarningBadge />}
+                      </div>
                       <div className="flex-1 h-2 rounded-full bg-gray-200/70 overflow-hidden">
                         <div
                           className="h-full rounded-full"
@@ -751,6 +793,55 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
                 <div className="grid grid-cols-2 gap-4">
                   <MetricBox label="AUC-ROC" value={metrics.auc_roc.toFixed(3)} />
                   {metrics.specificity && <MetricBox label="Specificity" value={metrics.specificity.toFixed(3)} />}
+                  {metrics.brier_score != null && (
+                    <MetricBox label="Brier Score (lower = better calibrated)" value={metrics.brier_score.toFixed(3)} />
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* OOF vs Test AUC — a wide gap between cross-validated and held-out
+                test AUC is the simplest sanity check for overfitting or leakage */}
+            {(model.oof_auc !== 'N/A' || model.test_auc !== 'N/A') && (
+              <div>
+                <h3 className="font-semibold text-sm text-black-text mb-3">OOF vs. Test AUC</h3>
+                <div className="bg-gray-50 rounded-lg p-4 space-y-2 text-sm">
+                  <div className="flex justify-between">
+                    <span className="text-gray-muted">OOF AUC (cross-validated):</span>
+                    <span className="font-medium text-black-text flex items-center">
+                      {model.oof_auc !== 'N/A' ? `${model.oof_auc}%` : 'N/A'}
+                      {isAucSuspicious(model.oof_auc) && <AucWarningBadge />}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-muted">Test AUC (held-out):</span>
+                    <span className="font-medium text-black-text flex items-center">
+                      {model.test_auc !== 'N/A' ? `${model.test_auc}%` : 'N/A'}
+                      {isAucSuspicious(model.test_auc) && <AucWarningBadge />}
+                    </span>
+                  </div>
+                  {model.oof_auc !== 'N/A' && model.test_auc !== 'N/A' && Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)) >= 10 && (
+                    <div className="text-[11px] text-amber flex items-center gap-1.5 pt-1">
+                      <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+                      Test and OOF AUC differ by {Math.abs(parseFloat(model.test_auc) - parseFloat(model.oof_auc)).toFixed(1)} points — worth double-checking for overfitting.
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Hyperparameters — the config that actually produced this model,
+                for reproducibility */}
+            {model.hyperparameters && Object.keys(model.hyperparameters).length > 0 && (
+              <div>
+                <h3 className="font-semibold text-sm text-black-text mb-3">Hyperparameters</h3>
+                <div className="bg-gray-50 rounded-lg p-4 grid grid-cols-2 gap-2 text-sm">
+                  {Object.entries(model.hyperparameters).map(([key, value]) => (
+                    <div key={key} className="flex justify-between gap-2">
+                      <span className="text-gray-muted truncate" title={key}>{key}:</span>
+                      <span className="font-medium text-black-text text-right truncate" title={String(value)}>{String(value)}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             )}
@@ -831,6 +922,41 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
                 <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>
               )}
             </div>
+
+            {/* Per-Class Breakdown — a blended F1 can hide a model that never
+                catches a rare class; this shows each class on its own */}
+            {metrics.confusion_matrix_values?.length > 1 && (
+              <div>
+                <h3 className="font-semibold text-sm text-black-text mb-3">Per-Class Breakdown</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="text-left text-[11px] font-semibold text-gray-400 uppercase tracking-wide">
+                        <th className="pb-2 pr-3">Class</th>
+                        <th className="pb-2 pr-3 text-right">Precision</th>
+                        <th className="pb-2 pr-3 text-right">Recall</th>
+                        <th className="pb-2 pr-3 text-right">F1</th>
+                        <th className="pb-2 text-right">Support</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {computePerClassMetrics(
+                        metrics.confusion_matrix_values,
+                        metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i))
+                      ).map(c => (
+                        <tr key={c.label}>
+                          <td className="py-1.5 pr-3 font-medium text-black-text">{c.label}</td>
+                          <td className="py-1.5 pr-3 text-right">{c.precision != null ? `${(c.precision * 100).toFixed(1)}%` : 'N/A'}</td>
+                          <td className="py-1.5 pr-3 text-right">{c.recall != null ? `${(c.recall * 100).toFixed(1)}%` : 'N/A'}</td>
+                          <td className="py-1.5 pr-3 text-right">{c.f1 != null ? `${(c.f1 * 100).toFixed(1)}%` : 'N/A'}</td>
+                          <td className="py-1.5 text-right text-gray-500">{c.support}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             {/* Actions */}
             <Tooltip.Provider delayDuration={300}>

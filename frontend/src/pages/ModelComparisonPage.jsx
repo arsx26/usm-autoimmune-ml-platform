@@ -22,7 +22,8 @@ import {
   Brain,
   AlertCircle,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  AlertTriangle
 } from 'lucide-react';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip as RechartsTooltip, Legend, ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, PolarRadiusAxis, Radar, LineChart, Line } from 'recharts';
 import DashboardLayout from '../components/DashboardLayout';
@@ -31,6 +32,39 @@ import PageHeader from '../components/PageHeader';
 import { trainingAPI } from '../services/api-complete';
 import { authAPI } from '../services/api';
 import { useLocation } from 'react-router-dom';
+
+// An AUC this close to perfect is more often a sign of data leakage than a
+// genuinely excellent model — flag it instead of letting it quietly "win".
+const AUC_LEAKAGE_THRESHOLD = 99;
+const isAucSuspicious = (aucPctStr) => {
+  if (aucPctStr == null || aucPctStr === 'N/A') return false;
+  const v = parseFloat(aucPctStr);
+  return !isNaN(v) && v >= AUC_LEAKAGE_THRESHOLD;
+};
+
+function AucWarningBadge() {
+  return (
+    <span title="Suspiciously high — check for data leakage" className="inline-flex items-center ml-1 align-middle">
+      <AlertTriangle className="w-3.5 h-3.5 text-amber-500" />
+    </span>
+  );
+}
+
+// Derives per-class precision/recall/F1 from an NxN confusion matrix
+// (rows = actual, cols = predicted).
+function computePerClassMetrics(matrix, labels) {
+  return labels.map((label, i) => {
+    const tp = matrix[i][i];
+    const predictedTotal = matrix.reduce((sum, row) => sum + row[i], 0);
+    const actualTotal = matrix[i].reduce((sum, v) => sum + v, 0);
+    const precision = predictedTotal > 0 ? tp / predictedTotal : null;
+    const recall = actualTotal > 0 ? tp / actualTotal : null;
+    const f1 = precision != null && recall != null && (precision + recall) > 0
+      ? (2 * precision * recall) / (precision + recall)
+      : null;
+    return { label, precision, recall, f1, support: actualTotal };
+  });
+}
 
 export default function ModelComparisonPage() {
   const navigate = useNavigate();
@@ -44,6 +78,10 @@ export default function ModelComparisonPage() {
   const [error, setError] = useState(null);
   const [bestModelId, setBestModelId] = useState(null);
   const [currentPage, setCurrentPage] = useState(0);
+  // Per-model detail (Brier score, confusion matrix) fetched only for the
+  // models actually being compared — keyed by model id.
+  const [detailedMetrics, setDetailedMetrics] = useState({});
+  const [detailsLoading, setDetailsLoading] = useState(false);
   const [chartType, setChartType] = useState('bar'); // 'bar', 'radar', 'line'
   const modelsPerPage = 4;
 
@@ -99,12 +137,12 @@ export default function ModelComparisonPage() {
           isEnsemble: model.model_type === 'ensemble',
           modelType: model.model_type || 'base_model',
           // Use test_auc if available, otherwise oof_auc
-          auc: model.test_auc ? (model.test_auc * 100).toFixed(2) : 
+          auc: model.test_auc ? (model.test_auc * 100).toFixed(2) :
                model.oof_auc ? (model.oof_auc * 100).toFixed(2) : 'N/A',
           oof_auc: model.oof_auc ? (model.oof_auc * 100).toFixed(2) : 'N/A',
           test_auc: model.test_auc ? (model.test_auc * 100).toFixed(2) : 'N/A',
-          accuracy: model.test_auc ? (model.test_auc * 100).toFixed(2) : 
-                    model.oof_auc ? (model.oof_auc * 100).toFixed(2) : 'N/A',
+          // Real classification accuracy — distinct from AUC above.
+          accuracy: model.test_accuracy != null ? (model.test_accuracy * 100).toFixed(2) : 'N/A',
           precision: model.test_precision != null ? (model.test_precision * 100).toFixed(1) : 'N/A',
           recall: model.test_recall != null ? (model.test_recall * 100).toFixed(1) : 'N/A',
           f1Score: model.test_f1 != null ? (model.test_f1 * 100).toFixed(1) : 'N/A',
@@ -148,10 +186,17 @@ export default function ModelComparisonPage() {
         </div>
         {isSelected && <CheckCircle className="w-5 h-5 text-purple-primary flex-shrink-0" />}
       </div>
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-5 gap-2">
         <div className="text-center">
           <div className="text-sm text-gray-muted">Accuracy</div>
           <div className="font-bold text-sm text-purple-primary">{model.accuracy}%</div>
+        </div>
+        <div className="text-center">
+          <div className="text-sm text-gray-muted flex items-center justify-center">
+            AUC
+            {isAucSuspicious(model.auc) && <AucWarningBadge />}
+          </div>
+          <div className="font-bold text-sm text-purple-primary">{model.auc}%</div>
         </div>
         <div className="text-center">
           <div className="text-sm text-gray-muted">Precision</div>
@@ -188,6 +233,7 @@ export default function ModelComparisonPage() {
     }
 
     setLoading(true);
+    setDetailsLoading(true);
     setError(null);
 
     try {
@@ -195,17 +241,32 @@ export default function ModelComparisonPage() {
       const data = await trainingAPI.compareModels(ids);
       console.log('[Comparison] Comparison result:', data);
       setComparisonData(data);
-      
-      // Automatically select best model by F1 score
-      if (data.best_by_metric?.f1_score) {
-        setBestModelId(data.best_by_metric.f1_score);
-        console.log('[Comparison] Best model by F1:', data.best_by_metric.f1_score);
+
+      if (data.best_model_id) {
+        setBestModelId(data.best_model_id);
+        console.log('[Comparison] Best model by AUC:', data.best_model_id);
       }
     } catch (err) {
       console.error('Error comparing models:', err);
       setError(err.message || 'Failed to compare models');
     } finally {
       setLoading(false);
+    }
+
+    // Fetch per-model detail (Brier score, confusion matrix) separately so a
+    // slow/failing detail fetch for one model never blocks the core comparison
+    // above from rendering.
+    try {
+      const details = await Promise.all(
+        ids.map(id => trainingAPI.getModelMetrics(id).catch(() => null))
+      );
+      const byId = {};
+      ids.forEach((id, idx) => { if (details[idx]) byId[id] = details[idx]; });
+      setDetailedMetrics(byId);
+    } catch (err) {
+      console.error('[Comparison] Failed to fetch per-model detail metrics:', err);
+    } finally {
+      setDetailsLoading(false);
     }
   };
 
@@ -231,13 +292,27 @@ export default function ModelComparisonPage() {
   const endIdx = startIdx + modelsPerPage;
   const visibleModels = selectedModelObjects.slice(startIdx, endIdx);
 
-  // Find best model for each metric
-  const getBestModelForMetric = (metric) => {
+  // Find best model for each metric. Pass lowerIsBetter for metrics like
+  // Brier score, where the smallest value wins.
+  const getBestModelForMetric = (metric, { lowerIsBetter = false } = {}) => {
     if (!selectedModelObjects.length) return null;
-    return selectedModelObjects.reduce((best, model) => 
-      parseFloat(model[metric]) > parseFloat(best[metric]) ? model : best
-    );
+    return selectedModelObjects.reduce((best, model) => {
+      const a = parseFloat(model[metric]);
+      const b = parseFloat(best[metric]);
+      if (isNaN(a)) return best;
+      if (isNaN(b)) return model;
+      return (lowerIsBetter ? a < b : a > b) ? model : best;
+    });
   };
+
+  // Brier score per model (0-1, lower = better calibrated) — fetched
+  // separately via detailedMetrics since it's not in the base model list.
+  const getBrier = (modelId) => detailedMetrics[modelId]?.brier_score;
+  const brierBestId = (() => {
+    const withBrier = selectedModelObjects.filter(m => getBrier(m.id) != null);
+    if (!withBrier.length) return null;
+    return withBrier.reduce((best, m) => getBrier(m.id) < getBrier(best.id) ? m : best).id;
+  })();
   
   // Prepare data for recharts
   const prepareChartData = () => {
@@ -578,12 +653,12 @@ export default function ModelComparisonPage() {
                               {visibleModels.map((model) => {
                                 const isBest = bestModel && model.id === bestModel.id;
                                 const value = model[metric];
-                                
+
                                 return (
                                   <td key={model.id} className="px-6 py-4 text-center">
                                     <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg ${
-                                      isBest 
-                                        ? 'bg-green-50 border border-green-200' 
+                                      isBest
+                                        ? 'bg-green-50 border border-green-200'
                                         : 'bg-gray-50'
                                     }`}>
                                       <span className={`font-bold ${
@@ -591,6 +666,7 @@ export default function ModelComparisonPage() {
                                       }`}>
                                         {value}{metric !== 'auc' && '%'}
                                       </span>
+                                      {metric === 'auc' && isAucSuspicious(value) && <AucWarningBadge />}
                                       {isBest && <CheckCircle className="w-4 h-4 text-green-600" />}
                                     </div>
                                   </td>
@@ -599,6 +675,31 @@ export default function ModelComparisonPage() {
                             </tr>
                           );
                         })}
+                        {/* Calibration (Brier score) — lower is better, loaded separately
+                            from per-model detail metrics, so shows a spinner briefly */}
+                        <tr className="hover:bg-gray-50">
+                          <td className="px-6 py-4 font-medium text-gray-900">Brier Score (↓ better)</td>
+                          {visibleModels.map((model) => {
+                            const brier = getBrier(model.id);
+                            const isBest = brierBestId === model.id;
+                            return (
+                              <td key={model.id} className="px-6 py-4 text-center">
+                                {detailsLoading && brier == null ? (
+                                  <RefreshCw className="w-3.5 h-3.5 text-gray-300 animate-spin inline" />
+                                ) : (
+                                  <div className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg ${
+                                    isBest ? 'bg-green-50 border border-green-200' : 'bg-gray-50'
+                                  }`}>
+                                    <span className={`font-bold ${isBest ? 'text-green-700' : 'text-gray-700'}`}>
+                                      {brier != null ? brier.toFixed(3) : 'N/A'}
+                                    </span>
+                                    {isBest && <CheckCircle className="w-4 h-4 text-green-600" />}
+                                  </div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
                       </tbody>
                     </table>
                   </div>
@@ -611,11 +712,11 @@ export default function ModelComparisonPage() {
                     <h3 className="font-syne text-lg font-bold text-purple-primary">Best Performing Models</h3>
                   </div>
                   
-                  <div className="grid grid-cols-2 gap-4">
-                    {['accuracy', 'f1Score'].map((metric) => {
+                  <div className="grid grid-cols-3 gap-4">
+                    {['accuracy', 'recall', 'f1Score'].map((metric) => {
                       const bestModel = getBestModelForMetric(metric);
-                      const metricLabel = metric === 'f1Score' ? 'F1 Score' : 'Accuracy';
-                      
+                      const metricLabel = metric === 'f1Score' ? 'F1 Score' : metric === 'recall' ? 'Recall (Sensitivity)' : 'Accuracy';
+
                       return bestModel ? (
                         <div key={metric} className="bg-white rounded-lg p-4 border border-purple-100">
                           <div className="text-sm text-gray-600 mb-1">Best {metricLabel}</div>
@@ -627,6 +728,98 @@ export default function ModelComparisonPage() {
                       ) : null;
                     })}
                   </div>
+                  <p className="text-xs text-gray-500 mt-3">
+                    For disease detection, recall (catching true cases) often matters more clinically than overall accuracy — don't default to the accuracy winner without checking it.
+                  </p>
+                </div>
+
+                {/* Confusion Matrices & Per-Class Breakdown — side by side per model,
+                    loaded from the same per-model detail fetch as Brier score above */}
+                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                  <h3 className="font-syne text-lg font-bold text-black-text mb-4">Confusion Matrices & Per-Class Breakdown</h3>
+                  {detailsLoading && Object.keys(detailedMetrics).length === 0 ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-500 py-4">
+                      <RefreshCw className="w-4 h-4 animate-spin" />
+                      Loading per-model detail...
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-6">
+                      {visibleModels.map((model) => {
+                        const detail = detailedMetrics[model.id];
+                        const matrix = detail?.confusion_matrix_values;
+                        const labels = detail?.confusion_matrix_labels || (matrix ? matrix.map((_, i) => String(i)) : []);
+                        if (!matrix?.length) {
+                          return (
+                            <div key={model.id} className="border border-gray-100 rounded-lg p-4">
+                              <div className="font-semibold text-sm text-black-text mb-2">{model.name}</div>
+                              <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>
+                            </div>
+                          );
+                        }
+                        const maxVal = Math.max(1, ...matrix.flat());
+                        const perClass = computePerClassMetrics(matrix, labels);
+                        return (
+                          <div key={model.id} className="border border-gray-100 rounded-lg p-4">
+                            <div className="font-semibold text-sm text-black-text mb-3">{model.name}</div>
+                            <div className="overflow-x-auto mb-3">
+                              <table className="border-collapse">
+                                <thead>
+                                  <tr>
+                                    <th className="p-1"></th>
+                                    {labels.map(l => (
+                                      <th key={l} className="px-2 py-1 text-[11px] font-semibold text-gray-500 text-center">{l}</th>
+                                    ))}
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {matrix.map((row, i) => (
+                                    <tr key={i}>
+                                      {row.map((val, j) => {
+                                        const intensity = val / maxVal;
+                                        return (
+                                          <td
+                                            key={j}
+                                            className="w-11 h-9 text-center text-xs font-bold border border-white"
+                                            style={{
+                                              background: `rgba(124, 58, 237, ${0.08 + intensity * 0.72})`,
+                                              color: intensity > 0.5 ? '#fff' : '#1a1a1a'
+                                            }}
+                                            title={`Actual ${labels[i]}, Predicted ${labels[j]}: ${val}`}
+                                          >
+                                            {val}
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                            <table className="w-full text-xs">
+                              <thead>
+                                <tr className="text-[10px] font-semibold text-gray-400 uppercase tracking-wide text-left">
+                                  <th className="pb-1">Class</th>
+                                  <th className="pb-1 text-right">Precision</th>
+                                  <th className="pb-1 text-right">Recall</th>
+                                  <th className="pb-1 text-right">F1</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-gray-50">
+                                {perClass.map(c => (
+                                  <tr key={c.label}>
+                                    <td className="py-1 font-medium text-black-text">{c.label}</td>
+                                    <td className="py-1 text-right">{c.precision != null ? `${(c.precision * 100).toFixed(0)}%` : 'N/A'}</td>
+                                    <td className="py-1 text-right">{c.recall != null ? `${(c.recall * 100).toFixed(0)}%` : 'N/A'}</td>
+                                    <td className="py-1 text-right">{c.f1 != null ? `${(c.f1 * 100).toFixed(0)}%` : 'N/A'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 {/* Actions */}
