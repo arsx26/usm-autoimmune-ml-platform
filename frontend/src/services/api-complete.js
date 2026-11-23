@@ -706,20 +706,23 @@ export const explainabilityAPI = {
   },
 
   /**
-   * Generate LLM-powered natural language explanation
-   * @param {string} modelId - Model ID
-   * @param {object} patientData - Patient features
-   * @param {string} detailLevel - 'brief', 'moderate', 'detailed'
-   * @returns {Promise<{explanation: string, key_factors: array, recommendations: array}>}
+   * Generate LLM-powered natural language explanation.
+   * Backend's prompt template reads prediction_result.prediction/confidence/
+   * probabilities and shap_explanation.top_features directly — model_id/
+   * detail_level/patient_data (the old payload shape here) aren't fields it
+   * reads at all, so passing them produced an explanation with no real
+   * prediction or SHAP grounding. shapResult (the actual /explain response)
+   * must be forwarded so the model has something real to explain.
+   * @param {object} shapResult - The SHAP explanation response for this patient
+   * @returns {Promise<{response: string, model: string}>}
    */
-  generateLLMExplanation: async (modelId, patientData, detailLevel = 'moderate') => {
+  generateLLMExplanation: async (shapResult) => {
     const response = await api.post('/ml/explain-prediction-nl', {
       prediction_result: {
-        model_id: modelId,
-        detail_level: detailLevel,
-        patient_data: patientData,
+        prediction: shapResult?.predicted_class,
+        probabilities: {},
       },
-      shap_explanation: null,
+      shap_explanation: shapResult,
     });
     return response.data;
   },

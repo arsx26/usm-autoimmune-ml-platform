@@ -268,8 +268,39 @@ class SHAPExplainerService:
                         proba = np.column_stack([1.0 - proba, proba])
                     return proba
 
+                # This ensemble's own base_model_names is the ground truth for how
+                # many columns meta_scaler was fit on. If any base model failed to
+                # load, or this is a stale ensemble artifact whose saved metadata no
+                # longer matches its pickled meta-learner, predict_proba() inside
+                # _ensemble_pipeline will raise an opaque sklearn ValueError
+                # ("X has N features, but StandardScaler is expecting M"). Catch it
+                # here and re-raise with a message that actually tells the user what
+                # to do, instead of a raw internal stack-trace string.
+                missing_base_models = [
+                    nm for nm in model.base_model_names
+                    if str(nm) not in loaded_base_models and (nm.value if hasattr(nm, 'value') else str(nm)) not in loaded_base_models
+                ]
+                if missing_base_models:
+                    raise ValueError(
+                        f"This ensemble references base model(s) {missing_base_models} that could not be "
+                        f"loaded from MinIO. Retrain the ensemble to enable explainability."
+                    )
+
                 background = np.zeros((1, len(feat_names)))
-                explainer = shap.KernelExplainer(_ensemble_pipeline, background)
+
+                def _ensemble_pipeline_safe(X, _inner=_ensemble_pipeline, _n_expected=len(model.base_model_names)):
+                    try:
+                        return _inner(X)
+                    except ValueError as ve:
+                        if 'features' in str(ve) and 'expecting' in str(ve):
+                            raise ValueError(
+                                "This ensemble's saved meta-learner doesn't match its base models "
+                                "(a stale or corrupted artifact, likely from an earlier training run). "
+                                "Retrain the ensemble to enable explainability."
+                            ) from ve
+                        raise
+
+                explainer = shap.KernelExplainer(_ensemble_pipeline_safe, background)
             else:
                 logger.info(f"Using KernelExplainer for {model_name}")
                 # KernelExplainer for other models (slower but model-agnostic)
