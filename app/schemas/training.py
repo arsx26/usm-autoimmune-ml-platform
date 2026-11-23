@@ -249,6 +249,7 @@ class TrainingHistoryItem(BaseModel):
     username: Optional[str] = None
     user_full_name: Optional[str] = None
     base_model_jobs: Optional[List[str]] = None  # ensemble jobs only: which base model job_ids it was stacked from
+    meta_learner_type: Optional[str] = None  # ensemble jobs only: which meta-learner combined the base models
 
 
 class TrainingHistoryResponse(BaseModel):

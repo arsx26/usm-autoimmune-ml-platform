@@ -987,9 +987,11 @@ export default function TrainingJobsPage() {
                                   })}
                                 />
                               ))}
-                              {/* Add Ensemble within session — functional inline form */}
-                              {completedJobs.filter(j => j.job_type === 'base_model').length >= 2 &&
-                               !session.jobs.some(j => j.job_type === 'ensemble') && (
+                              {/* Add Ensemble within session — functional inline form.
+                                  Stays available even after an ensemble already exists, so a
+                                  researcher can try a different meta-learner or subset of
+                                  base models without it disappearing after the first run. */}
+                              {completedJobs.filter(j => j.job_type === 'base_model').length >= 2 && (
                                 historyEnsembleSession === session.key ? (
                                   <HistoryEnsembleSection
                                     session={session}
@@ -1015,9 +1017,13 @@ export default function TrainingJobsPage() {
                                       <Layers className="w-4 h-4 text-purple-primary" />
                                     </div>
                                     <div className="flex-1">
-                                      <div className="text-sm font-bold text-purple-primary">Add Ensemble on these base models →</div>
+                                      <div className="text-sm font-bold text-purple-primary">
+                                        {ensembleCount > 0 ? 'Add Another Ensemble →' : 'Add Ensemble on these base models →'}
+                                      </div>
                                       <div className="text-[11px] text-gray-500 mt-0.5">
-                                        Stack {completedJobs.filter(j => j.job_type === 'base_model').length} completed models with a meta-learner — usually beats any single model's accuracy
+                                        {ensembleCount > 0
+                                          ? `Try a different meta-learner or subset of the ${completedJobs.filter(j => j.job_type === 'base_model').length} completed models`
+                                          : `Stack ${completedJobs.filter(j => j.job_type === 'base_model').length} completed models with a meta-learner — usually beats any single model's accuracy`}
                                       </div>
                                     </div>
                                   </button>
@@ -1885,6 +1891,9 @@ function HistoryJobCard({ job, sessionJobs, isExpanded, onToggle }) {
         .filter(Boolean)
         .map(j => AVAILABLE_MODELS.find(m => m.id === j.model_name)?.name || j.model_name)
     : [];
+  const metaLearnerLabel = isEnsemble && job.meta_learner_type
+    ? (META_LEARNERS.find(m => m.id === job.meta_learner_type)?.label || job.meta_learner_type)
+    : null;
   const displayName = isEnsemble ? 'Stacking Ensemble' : (modelInfo?.name || job.model_name || 'Unknown Model');
 
   const statusMap = {
@@ -1925,8 +1934,13 @@ function HistoryJobCard({ job, sessionJobs, isExpanded, onToggle }) {
               {statusConfig.label}
             </span>
           </div>
-          <div className="text-[11px] text-gray-400 mt-0.5 truncate" title={isEnsemble ? baseModelNames.join(' + ') : undefined}>
-            {isEnsemble && baseModelNames.length > 0 ? `${baseModelNames.join(' + ')} · ` : ''}{formatDate(job.created_at)}
+          <div
+            className="text-[11px] text-gray-400 mt-0.5 truncate"
+            title={isEnsemble ? [baseModelNames.join(' + '), metaLearnerLabel && `meta-learner: ${metaLearnerLabel}`].filter(Boolean).join(' · ') : undefined}
+          >
+            {isEnsemble && baseModelNames.length > 0 ? `${baseModelNames.join(' + ')} ` : ''}
+            {isEnsemble && metaLearnerLabel ? `→ ${metaLearnerLabel} meta · ` : ''}
+            {formatDate(job.created_at)}
           </div>
         </div>
         <div className="flex items-center gap-4 flex-shrink-0 text-sm mr-2">
