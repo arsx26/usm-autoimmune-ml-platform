@@ -6,7 +6,6 @@ import { authAPI, dashboardAPI, mlAPI } from '../services/api';
 import { explainabilityAPI } from '../services/api-complete';
 import DashboardLayout from '../components/DashboardLayout';
 import PageHeader from '../components/PageHeader';
-import MissionControlModal from '../components/MissionControlModal';
 
 // Phase 3 Dashboard Components
 import { DatasetStatusCard, DataQualityCard, BestModelCard, TrainedModelsCard } from '../components/dashboard/StatusCards';
@@ -30,10 +29,6 @@ export default function DashboardPage() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
-  const [showMissionControl, setShowMissionControl] = useState(
-    () => sessionStorage.getItem('mc_dismissed') !== '1'
-  );
-
   // Real data from API
   const [stats, setStats] = useState({
     totalDatasets: 0,
@@ -468,18 +463,8 @@ export default function DashboardPage() {
     return new Date().toLocaleDateString('en-US', options);
   };
 
-  const handleMissionControlClose = () => {
-    sessionStorage.setItem('mc_dismissed', '1');
-    setShowMissionControl(false);
-  };
-
   return (
     <DashboardLayout>
-      <MissionControlModal
-        isOpen={showMissionControl}
-        onClose={handleMissionControlClose}
-      />
-      
       {/* ═══ PAGE HEADER ═══ */}
       <PageHeader title="Dashboard" user={user} />
 
