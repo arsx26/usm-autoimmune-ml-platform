@@ -1029,6 +1029,15 @@ export default function TrainingJobsPage() {
                                   </button>
                                 )
                               )}
+                              {/* Ensembling needs >=2 base models to stack - explain the gap
+                                  instead of silently omitting the section, so it doesn't look
+                                  like the feature went missing. */}
+                              {completedJobs.filter(j => j.job_type === 'base_model').length === 1 && (
+                                <div className="flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-gray-200 text-[11px] text-gray-400">
+                                  <Layers className="w-3.5 h-3.5 flex-shrink-0" />
+                                  Train 1 more base model on this dataset to unlock ensembling
+                                </div>
+                              )}
                             </div>
                           )}
                         </div>
