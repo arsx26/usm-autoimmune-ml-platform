@@ -248,6 +248,7 @@ class TrainingHistoryItem(BaseModel):
     user_id: Optional[int] = None
     username: Optional[str] = None
     user_full_name: Optional[str] = None
+    base_model_jobs: Optional[List[str]] = None  # ensemble jobs only: which base model job_ids it was stacked from
 
 
 class TrainingHistoryResponse(BaseModel):

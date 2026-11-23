@@ -589,7 +589,9 @@ export default function TrainingJobsPage() {
   const startHistoryEnsemble = async (session, ensembleConfig) => {
     setHistoryEnsembleLoading(true);
     try {
-      const baseModelJobIds = session.jobs
+      // Use the researcher's selection when the picker provided one, falling
+      // back to every completed base model for any other caller.
+      const baseModelJobIds = ensembleConfig.baseModelJobIds || session.jobs
         .filter(j => j.job_type === 'base_model' && j.status === 'completed')
         .map(j => j.job_id);
       const response = await trainingAPI.trainEnsemble({
@@ -976,6 +978,7 @@ export default function TrainingJobsPage() {
                                 <HistoryJobCard
                                   key={job.job_id}
                                   job={job}
+                                  sessionJobs={session.jobs}
                                   isExpanded={expandedHistoryJobs.has(job.job_id)}
                                   onToggle={() => setExpandedHistoryJobs(prev => {
                                     const next = new Set(prev);
@@ -1144,18 +1147,44 @@ function EnsembleSection({ completedModels, activeRun, onStart, isLoading }) {
 // Inline Ensemble Section for History sessions
 function HistoryEnsembleSection({ session, onStart, onCancel, isLoading }) {
   const [metaLearner, setMetaLearner] = useState('logistic_regression');
-  const baseCount = session.jobs.filter(j => j.job_type === 'base_model' && j.status === 'completed').length;
+  const completedBaseJobs = session.jobs.filter(j => j.job_type === 'base_model' && j.status === 'completed');
+  // Default to including every completed base model (previous behavior),
+  // but let the researcher deselect ones they don't want in this ensemble.
+  const [selectedIds, setSelectedIds] = useState(() => new Set(completedBaseJobs.map(j => j.job_id)));
+  const toggleId = (id) => setSelectedIds(prev => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+  const canStart = selectedIds.size >= 2;
 
   return (
     <div className="border-2 border-purple-200 rounded-xl overflow-hidden bg-purple-50/30">
       <div className="flex items-center gap-2 px-4 py-2.5 border-b border-purple-100">
         <Layers className="w-4 h-4 text-purple-primary flex-shrink-0" />
         <span className="font-syne text-sm font-bold text-purple-primary flex-1">
-          Stack {baseCount} base models into an ensemble
+          Stack {selectedIds.size} of {completedBaseJobs.length} base models into an ensemble
         </span>
         <button onClick={onCancel} className="text-gray-400 hover:text-gray-600 text-sm px-2 py-1 rounded transition-colors">Cancel</button>
       </div>
       <div className="px-4 pb-4 pt-3">
+        <p className="text-[11px] text-gray-500 mb-2">Select base models to include:</p>
+        <div className="space-y-1.5 mb-3">
+          {completedBaseJobs.map(job => {
+            const modelInfo = AVAILABLE_MODELS.find(m => m.id === job.model_name);
+            const checked = selectedIds.has(job.job_id);
+            return (
+              <label key={job.job_id} className={`flex items-center gap-2.5 p-2 rounded-lg border cursor-pointer transition-all ${checked ? 'border-purple-primary bg-white' : 'border-gray-200 hover:border-purple-200'}`}>
+                <input type="checkbox" checked={checked} onChange={() => toggleId(job.job_id)} className="accent-purple-600" />
+                <span className="text-[12px] font-semibold text-black-text flex-1">{modelInfo?.name || job.model_name}</span>
+                {job.oof_auc != null && <span className="text-[11px] text-gray-400">AUC {job.oof_auc.toFixed(3)}</span>}
+              </label>
+            );
+          })}
+        </div>
+        {!canStart && (
+          <p className="text-[11px] text-amber-600 mb-2">Select at least 2 base models to stack.</p>
+        )}
         <p className="text-[11px] text-gray-500 mb-2">Select meta-learner:</p>
         <div className="space-y-1.5 mb-3">
           {META_LEARNERS.map(ml => (
@@ -1169,9 +1198,9 @@ function HistoryEnsembleSection({ session, onStart, onCancel, isLoading }) {
           ))}
         </div>
         <button
-          onClick={() => onStart({ metaLearnerType: metaLearner })}
-          disabled={isLoading}
-          className="w-full py-2 rounded-lg bg-purple-primary text-white text-sm font-medium hover:bg-purple-primary/90 disabled:opacity-60 transition-colors flex items-center justify-center gap-2"
+          onClick={() => onStart({ metaLearnerType: metaLearner, baseModelJobIds: [...selectedIds] })}
+          disabled={isLoading || !canStart}
+          className="w-full py-2 rounded-lg bg-purple-primary text-white text-sm font-medium hover:bg-purple-primary/90 disabled:opacity-60 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-2"
         >
           {isLoading ? (
             <><div className="w-3 h-3 border-2 border-white border-t-transparent rounded-full animate-spin" /> Starting…</>
@@ -1838,10 +1867,24 @@ function ModelComparisonDialog({ models, selectedModels, onToggleModel, onClose 
 }
 
 // History Job Card Component
-function HistoryJobCard({ job, isExpanded, onToggle }) {
+function HistoryJobCard({ job, sessionJobs, isExpanded, onToggle }) {
   const isEnsemble = job.job_type === 'ensemble' || job.job_type === 'ensemble_training';
   const modelInfo = AVAILABLE_MODELS.find(m => m.id === job.model_name);
   const Icon = modelInfo?.icon || (isEnsemble ? Layers : Brain);
+
+  // For an ensemble, show which base models it was actually stacked from,
+  // resolved from its own base_model_jobs list (falls back to every
+  // completed base model in the session, for ensembles trained before that
+  // field existed).
+  const baseModelNames = isEnsemble
+    ? (job.base_model_jobs && job.base_model_jobs.length > 0
+        ? job.base_model_jobs
+        : (sessionJobs || []).filter(j => j.job_type === 'base_model' && j.status === 'completed').map(j => j.job_id)
+      )
+        .map(id => (sessionJobs || []).find(j => j.job_id === id))
+        .filter(Boolean)
+        .map(j => AVAILABLE_MODELS.find(m => m.id === j.model_name)?.name || j.model_name)
+    : [];
   const displayName = isEnsemble ? 'Stacking Ensemble' : (modelInfo?.name || job.model_name || 'Unknown Model');
 
   const statusMap = {
@@ -1859,6 +1902,10 @@ function HistoryJobCard({ job, isExpanded, onToggle }) {
   };
   const formatDuration = (s) => {
     if (s == null) return null;
+    // Stacking an ensemble just fits a meta-learner on predictions the base
+    // models already produced, so it can genuinely finish in a few hundred
+    // milliseconds — show that precisely instead of rounding it down to "0s".
+    if (s < 1) return `${s.toFixed(1)}s`;
     return s < 60 ? `${Math.round(s)}s` : `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`;
   };
 
@@ -1878,7 +1925,9 @@ function HistoryJobCard({ job, isExpanded, onToggle }) {
               {statusConfig.label}
             </span>
           </div>
-          <div className="text-[11px] text-gray-400 mt-0.5">{formatDate(job.created_at)}</div>
+          <div className="text-[11px] text-gray-400 mt-0.5 truncate" title={isEnsemble ? baseModelNames.join(' + ') : undefined}>
+            {isEnsemble && baseModelNames.length > 0 ? `${baseModelNames.join(' + ')} · ` : ''}{formatDate(job.created_at)}
+          </div>
         </div>
         <div className="flex items-center gap-4 flex-shrink-0 text-sm mr-2">
           {job.oof_auc != null && (

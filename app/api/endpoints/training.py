@@ -2112,7 +2112,8 @@ async def get_training_history(
             target_column=result.get('target_column'),
             user_id=job.user_id,
             username=job.user.username if job.user else None,
-            user_full_name=job.user.full_name if job.user else None
+            user_full_name=job.user.full_name if job.user else None,
+            base_model_jobs=(job.params or {}).get('base_model_jobs') if job.job_type == JobType.ENSEMBLE else None
         )
         history_items.append(history_item)
     
