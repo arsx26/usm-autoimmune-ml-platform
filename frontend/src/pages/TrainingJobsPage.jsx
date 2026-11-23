@@ -64,6 +64,16 @@ const AVAILABLE_MODELS = [
 const DATA_HUNGRY_MODEL_IDS = ['svm', 'mlp'];
 const SMALL_DATASET_THRESHOLD = 200; // below this, flag data-hungry models
 
+// Meta-learner choices for stacking ensembles. ids must match the backend's
+// StackingEnsemble._create_meta_learner() accepted values exactly
+// (app/ml/training/ensemble.py) — it also supports random_forest, ridge and
+// elastic_net, not surfaced here to keep the picker to one option per style.
+const META_LEARNERS = [
+  { id: 'logistic_regression', label: 'Logistic Regression', desc: 'Fast, interpretable, good baseline' },
+  { id: 'xgboost', label: 'XGBoost', desc: 'Powerful gradient boosting, handles non-linearity' },
+  { id: 'mlp', label: 'Neural Network (MLP)', desc: 'Deep stacking, highest capacity' },
+];
+
 export default function TrainingJobsPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -334,7 +344,9 @@ export default function TrainingJobsPage() {
       setLoadingHistory(true);
       try {
         const data = await trainingAPI.getTrainingHistory(100);
-        const jobs = (data.jobs || []).filter(j => j.job_type === 'base_model' || j.job_type === 'base_model_training');
+        // Include ensemble jobs too — a completed ensemble must show up here,
+        // not just its base models.
+        const jobs = (data.jobs || []).filter(j => ['base_model', 'base_model_training', 'ensemble', 'ensemble_training'].includes(j.job_type));
         setTrainingHistory(jobs);
       } catch (error) {
         console.error('[Training] Failed to fetch history:', error);
@@ -349,7 +361,7 @@ export default function TrainingJobsPage() {
     setLoadingHistory(true);
     try {
       const data = await trainingAPI.getTrainingHistory(100);
-      const jobs = (data.jobs || []).filter(j => j.job_type === 'base_model' || j.job_type === 'base_model_training');
+      const jobs = (data.jobs || []).filter(j => ['base_model', 'base_model_training', 'ensemble', 'ensemble_training'].includes(j.job_type));
       setTrainingHistory(jobs);
     } catch (error) {
       console.error('[Training] Failed to refresh history:', error);
@@ -591,10 +603,16 @@ export default function TrainingJobsPage() {
         [session.key]: { jobId: response.job_id, status: 'running' }
       }));
       setHistoryEnsembleSession(null);
-      // Refresh history at intervals to catch completion
-      setTimeout(() => refreshHistory(), 8000);
-      setTimeout(() => refreshHistory(), 30000);
-      setTimeout(() => refreshHistory(), 90000);
+      // Keep polling history until the ensemble job shows up as completed —
+      // a fixed 8s/30s/90s schedule gave up before slower runs finished,
+      // which is why a completed ensemble could go missing from the UI.
+      let attempts = 0;
+      const maxAttempts = 24; // ~4 minutes at 10s intervals
+      const poller = setInterval(() => {
+        attempts += 1;
+        refreshHistory();
+        if (attempts >= maxAttempts) clearInterval(poller);
+      }, 10000);
     } catch (error) {
       const msg = error.response?.data?.detail || error.message;
       alert(`Failed to start ensemble: ${msg}`);
@@ -988,10 +1006,17 @@ export default function TrainingJobsPage() {
                                       // auto-expand the session
                                       setExpandedSessions(prev => new Set([...prev, session.key, 'session-0']));
                                     }}
-                                    className="w-full flex items-center gap-2 px-3 py-2 rounded-lg border border-dashed border-purple-300 text-purple-primary hover:bg-purple-dim text-sm font-medium transition-colors"
+                                    className="w-full flex items-center gap-3 px-4 py-3 rounded-xl border-2 border-dashed border-purple-300 bg-purple-50/40 text-left hover:bg-purple-dim hover:border-purple-primary transition-colors"
                                   >
-                                    <Layers className="w-3.5 h-3.5" />
-                                    Add Ensemble on these base models →
+                                    <div className="w-8 h-8 rounded-lg bg-white flex items-center justify-center flex-shrink-0 border border-purple-200">
+                                      <Layers className="w-4 h-4 text-purple-primary" />
+                                    </div>
+                                    <div className="flex-1">
+                                      <div className="text-sm font-bold text-purple-primary">Add Ensemble on these base models →</div>
+                                      <div className="text-[11px] text-gray-500 mt-0.5">
+                                        Stack {completedJobs.filter(j => j.job_type === 'base_model').length} completed models with a meta-learner — usually beats any single model's accuracy
+                                      </div>
+                                    </div>
                                   </button>
                                 )
                               )}
@@ -1063,12 +1088,6 @@ function EnsembleSection({ completedModels, activeRun, onStart, isLoading }) {
   const [expanded, setExpanded] = useState(false);
   const [metaLearner, setMetaLearner] = useState('logistic_regression');
 
-  const META_LEARNERS = [
-    { id: 'logistic_regression', label: 'Logistic Regression', desc: 'Fast, interpretable, good baseline' },
-    { id: 'gradient_boosting',   label: 'Gradient Boosting',   desc: 'Powerful, handles non-linearity' },
-    { id: 'neural_network',      label: 'Neural Network',       desc: 'Deep stacking, highest capacity' },
-  ];
-
   const handleStart = () => {
     onStart({ metaLearnerType: metaLearner, baseModels: completedModels });
   };
@@ -1126,12 +1145,6 @@ function EnsembleSection({ completedModels, activeRun, onStart, isLoading }) {
 function HistoryEnsembleSection({ session, onStart, onCancel, isLoading }) {
   const [metaLearner, setMetaLearner] = useState('logistic_regression');
   const baseCount = session.jobs.filter(j => j.job_type === 'base_model' && j.status === 'completed').length;
-
-  const META_LEARNERS = [
-    { id: 'logistic_regression', label: 'Logistic Regression', desc: 'Fast, interpretable, good baseline' },
-    { id: 'gradient_boosting',   label: 'Gradient Boosting',   desc: 'Powerful, handles non-linearity' },
-    { id: 'neural_network',      label: 'Neural Network',       desc: 'Deep stacking, highest capacity' },
-  ];
 
   return (
     <div className="border-2 border-purple-200 rounded-xl overflow-hidden bg-purple-50/30">
@@ -1826,8 +1839,10 @@ function ModelComparisonDialog({ models, selectedModels, onToggleModel, onClose 
 
 // History Job Card Component
 function HistoryJobCard({ job, isExpanded, onToggle }) {
+  const isEnsemble = job.job_type === 'ensemble' || job.job_type === 'ensemble_training';
   const modelInfo = AVAILABLE_MODELS.find(m => m.id === job.model_name);
-  const Icon = modelInfo?.icon || Brain;
+  const Icon = modelInfo?.icon || (isEnsemble ? Layers : Brain);
+  const displayName = isEnsemble ? 'Stacking Ensemble' : (modelInfo?.name || job.model_name || 'Unknown Model');
 
   const statusMap = {
     completed: { color: 'text-green',     bg: 'bg-green-dim', label: 'Completed', icon: CheckCircle },
@@ -1856,7 +1871,7 @@ function HistoryJobCard({ job, isExpanded, onToggle }) {
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
             <span className="font-syne text-sm font-bold text-black-text truncate">
-              {modelInfo?.name || job.model_name || 'Unknown Model'}
+              {displayName}
             </span>
             <span className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${statusConfig.bg} ${statusConfig.color} flex-shrink-0`}>
               <StatusIcon className="w-2.5 h-2.5" />
