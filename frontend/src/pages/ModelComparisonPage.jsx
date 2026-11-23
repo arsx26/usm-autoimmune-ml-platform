@@ -65,6 +65,9 @@ export default function ModelComparisonPage() {
     const preselected = location.state?.preselected;
     if (preselected?.length >= 2) {
       setSelectedModels(preselected);
+      // User already chose and confirmed these in Registry — go straight to
+      // results instead of making them pick again on this page.
+      runComparison(preselected);
       return;
     }
     const savedModelIds = sessionStorage.getItem('trained_model_ids');
@@ -175,9 +178,11 @@ export default function ModelComparisonPage() {
     }
   };
 
-  // Run comparison
-  const runComparison = async () => {
-    if (selectedModels.length < 2) {
+  // Run comparison. Accepts an explicit id list so the auto-compare-on-arrival
+  // effect below can call it without waiting on the setSelectedModels state update.
+  const runComparison = async (idsOverride) => {
+    const ids = idsOverride || selectedModels;
+    if (ids.length < 2) {
       alert('Select at least 2 models to compare');
       return;
     }
@@ -186,8 +191,8 @@ export default function ModelComparisonPage() {
     setError(null);
 
     try {
-      console.log('[Comparison] Comparing models:', selectedModels);
-      const data = await trainingAPI.compareModels(selectedModels);
+      console.log('[Comparison] Comparing models:', ids);
+      const data = await trainingAPI.compareModels(ids);
       console.log('[Comparison] Comparison result:', data);
       setComparisonData(data);
       

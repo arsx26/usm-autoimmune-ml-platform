@@ -131,9 +131,12 @@ export default function ModelRegistryPage() {
                   model.oof_auc ? (model.oof_auc * 100).toFixed(1) : 'N/A',
         oof_auc: model.oof_auc ? (model.oof_auc * 100).toFixed(1) : 'N/A',
         test_auc: model.test_auc ? (model.test_auc * 100).toFixed(1) : 'N/A',
-        precision: 'N/A', // Not available in list endpoint
-        recall: 'N/A',
-        f1Score: 'N/A',
+        // True classification accuracy — distinct from `accuracy` above, which
+        // is actually an AUC value used for sorting/stats, not accuracy
+        testAccuracy: model.test_accuracy != null ? (model.test_accuracy * 100).toFixed(1) : 'N/A',
+        precision: model.test_precision != null ? (model.test_precision * 100).toFixed(1) : 'N/A',
+        recall: model.test_recall != null ? (model.test_recall * 100).toFixed(1) : 'N/A',
+        f1Score: model.test_f1 != null ? (model.test_f1 * 100).toFixed(1) : 'N/A',
         trainedAtRaw: model.trained_at || null,
         trainedDate: model.trained_at ? new Date(model.trained_at).toLocaleDateString() : 'N/A',
         samples: model.train_samples || 0,
@@ -630,7 +633,7 @@ function ModelRow({ model, allModels, onViewMetrics, onTogglePromotion, training
               const metrics = [
                 { label: 'OOF AUC (CV)', value: model.oof_auc !== 'N/A' ? parseFloat(model.oof_auc) : null, color: '#7C3AED' },
                 { label: 'Test AUC', value: model.test_auc !== 'N/A' ? parseFloat(model.test_auc) : null, color: '#3B82F6' },
-                { label: 'Accuracy', value: model.accuracy !== 'N/A' ? parseFloat(model.accuracy) : null, color: '#0D9488' },
+                { label: 'Accuracy', value: model.testAccuracy !== 'N/A' ? parseFloat(model.testAccuracy) : null, color: '#0D9488' },
               ].filter(m => m.value != null);
               if (metrics.length === 0) return null;
               return (
@@ -710,12 +713,35 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
             {/* Main Metrics */}
             <div>
               <h3 className="font-semibold text-sm text-black-text mb-3">Classification Metrics</h3>
-              <div className="grid grid-cols-4 gap-4">
-                <MetricBox label="Accuracy" value={`${model.accuracy}%`} />
-                <MetricBox label="Precision" value={`${model.precision}%`} />
-                <MetricBox label="Recall" value={`${model.recall}%`} />
-                <MetricBox label="F1 Score" value={`${model.f1Score}%`} />
-              </div>
+              {(() => {
+                const classMetrics = [
+                  { label: 'Accuracy', value: model.testAccuracy !== 'N/A' ? parseFloat(model.testAccuracy) : null, color: '#0D9488' },
+                  { label: 'Precision', value: model.precision !== 'N/A' ? parseFloat(model.precision) : null, color: '#7C3AED' },
+                  { label: 'Recall', value: model.recall !== 'N/A' ? parseFloat(model.recall) : null, color: '#3B82F6' },
+                  { label: 'F1 Score', value: model.f1Score !== 'N/A' ? parseFloat(model.f1Score) : null, color: '#F59E0B' },
+                ];
+                const available = classMetrics.filter(m => m.value != null);
+                if (available.length === 0) {
+                  return <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>;
+                }
+                return (
+                  <div className="space-y-2">
+                    {classMetrics.map(m => (
+                      <div key={m.label} className="flex items-center gap-3">
+                        <div className="w-20 flex-shrink-0 text-xs text-gray-500">{m.label}</div>
+                        <div className="flex-1 h-2.5 rounded-full bg-gray-200/70 overflow-hidden">
+                          {m.value != null && (
+                            <div className="h-full rounded-full" style={{ width: `${Math.min(100, Math.max(0, m.value))}%`, background: m.color }} />
+                          )}
+                        </div>
+                        <div className="w-14 flex-shrink-0 text-right text-xs font-bold text-black-text">
+                          {m.value != null ? `${m.value.toFixed(1)}%` : 'N/A'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Additional Metrics from API */}
@@ -752,15 +778,59 @@ function ModelMetricsModal({ model, metrics, onTogglePromotion, onClose }) {
               </div>
             </div>
 
-            {/* Confusion Matrix */}
-            {metrics.confusion_matrix && (
-              <div>
-                <h3 className="font-semibold text-sm text-black-text mb-3">Confusion Matrix</h3>
-                <div className="bg-gray-50 rounded-lg p-4">
-                  <pre className="text-sm font-mono">{JSON.stringify(metrics.confusion_matrix, null, 2)}</pre>
-                </div>
-              </div>
-            )}
+            {/* Confusion Matrix — heatmap: darker cell = more samples landed there */}
+            <div>
+              <h3 className="font-semibold text-sm text-black-text mb-3">Confusion Matrix</h3>
+              {metrics.confusion_matrix_values?.length > 0 ? (() => {
+                const labels = metrics.confusion_matrix_labels || metrics.confusion_matrix_values.map((_, i) => String(i));
+                const maxVal = Math.max(1, ...metrics.confusion_matrix_values.flat());
+                return (
+                  <div className="overflow-x-auto">
+                    <table className="border-collapse">
+                      <thead>
+                        <tr>
+                          <th className="p-2"></th>
+                          <th colSpan={labels.length} className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide pb-1">Predicted</th>
+                        </tr>
+                        <tr>
+                          <th className="p-2"></th>
+                          {labels.map(l => (
+                            <th key={l} className="px-3 py-1.5 text-xs font-semibold text-gray-600 text-center">{l}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {metrics.confusion_matrix_values.map((row, i) => (
+                          <tr key={i}>
+                            {i === 0 && (
+                              <th rowSpan={metrics.confusion_matrix_values.length} className="pr-2 text-[11px] font-semibold text-gray-400 uppercase tracking-wide [writing-mode:vertical-rl] rotate-180">Actual</th>
+                            )}
+                            {row.map((val, j) => {
+                              const intensity = val / maxVal;
+                              return (
+                                <td
+                                  key={j}
+                                  className="w-16 h-14 text-center text-sm font-bold border border-white"
+                                  style={{
+                                    background: `rgba(124, 58, 237, ${0.08 + intensity * 0.72})`,
+                                    color: intensity > 0.5 ? '#fff' : '#1a1a1a'
+                                  }}
+                                  title={`Actual ${labels[i]}, Predicted ${labels[j]}: ${val}`}
+                                >
+                                  {val}
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                );
+              })() : (
+                <p className="text-sm text-gray-400">Not available for this model — retrain to see this.</p>
+              )}
+            </div>
 
             {/* Actions */}
             <Tooltip.Provider delayDuration={300}>

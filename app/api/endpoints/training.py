@@ -628,13 +628,18 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
                 _test_pred = _test_model.predict(_X_test_eval)
                 result['test_accuracy'] = float(accuracy_score(y_test, _test_pred))
                 # Macro-averaged specificity across classes (TN/(TN+FP) per class)
-                cm_arr = _cm(y_test, _test_pred)
+                _cm_labels = sorted(set(pd.Series(y_test).unique().tolist()) | set(pd.Series(_test_pred).tolist()))
+                cm_arr = _cm(y_test, _test_pred, labels=_cm_labels)
                 specs = []
                 for _i in range(len(cm_arr)):
                     _tn = int(cm_arr.sum() - cm_arr[_i, :].sum() - cm_arr[:, _i].sum() + cm_arr[_i, _i])
                     _fp = int(cm_arr[:, _i].sum() - cm_arr[_i, _i])
                     specs.append(_tn / (_tn + _fp) if (_tn + _fp) > 0 else 0.0)
                 result['test_specificity'] = float(np.mean(specs))
+                # Full confusion matrix for the Registry metrics modal (supports
+                # any class count, not just binary)
+                result['confusion_matrix_values'] = cm_arr.tolist()
+                result['confusion_matrix_labels'] = [str(l) for l in _cm_labels]
                 logger.info(f"Accuracy: {result['test_accuracy']:.4f}, Specificity: {result['test_specificity']:.4f}")
             except Exception as _e:
                 logger.warning(f"Could not compute accuracy/specificity: {_e}")
@@ -661,6 +666,13 @@ async def run_base_model_training(job_id: str, params: dict, db: Session):
             'test_accuracy': float(result.get('test_accuracy', 0.0)) if 'test_accuracy' in result else None,
             'test_specificity': float(result.get('test_specificity', 0.0)) if 'test_specificity' in result else None,
             'feature_names': list(X_train.columns) if hasattr(X_train, 'columns') and len(X_train.columns) > 0 else feature_names,
+            # Registry/metrics display needs these — were never persisted for
+            # base model jobs (ensemble jobs already save them)
+            'train_samples': int(len(X_train)),
+            'test_samples': int(len(X_test)),
+            'n_features': int(len(X_train.columns)) if hasattr(X_train, 'columns') else int(len(feature_names)),
+            'confusion_matrix_values': result.get('confusion_matrix_values'),
+            'confusion_matrix_labels': result.get('confusion_matrix_labels'),
         }
         
         # Sanitize for JSON (handle NaN/Inf)
@@ -1076,8 +1088,8 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             ensemble_test_pred = np.argmax(ensemble_test_proba, axis=1)
         
         # Calculate test metrics
-        from sklearn.metrics import roc_auc_score, precision_score, recall_score, f1_score, accuracy_score
-        
+        from sklearn.metrics import roc_auc_score, precision_score, recall_score, f1_score, accuracy_score, confusion_matrix as _ens_cm
+
         n_classes = len(np.unique(y_train))
         is_binary = n_classes == 2
         
@@ -1096,6 +1108,8 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
         ensemble_test_recall = recall_score(y_test, ensemble_test_pred, average=avg_method, zero_division=0)
         ensemble_test_f1 = f1_score(y_test, ensemble_test_pred, average=avg_method, zero_division=0)
         ensemble_test_accuracy = accuracy_score(y_test, ensemble_test_pred)
+        _ens_cm_labels = sorted(set(pd.Series(y_test).unique().tolist()) | set(pd.Series(ensemble_test_pred).tolist()))
+        _ens_cm_arr = _ens_cm(y_test, ensemble_test_pred, labels=_ens_cm_labels)
 
         # Normalize model name keys (may be ModelName enums)
         _bm_names_str = [k.value if hasattr(k, 'value') else str(k) for k in oof_predictions.keys()]
@@ -1112,8 +1126,11 @@ async def run_ensemble_training(job_id: str, params: dict, db: Session):
             'test_f1': float(ensemble_test_f1),
             'test_accuracy': float(ensemble_test_accuracy),
             'train_samples': int(len(y_train)),
+            'test_samples': int(len(y_test)),
             'n_features': int(len(feature_names) if feature_names else 0),
             'feature_names': list(feature_names) if feature_names else [],
+            'confusion_matrix_values': _ens_cm_arr.tolist(),
+            'confusion_matrix_labels': [str(l) for l in _ens_cm_labels],
             'base_model_job_ids': list(base_model_jobs),
             'meta_learner_type': meta_learner_type,
             # Ensemble-specific extras
@@ -1964,30 +1981,33 @@ async def get_model_metrics(
             result['oof_auc'] = db_job.oof_auc
         if not result.get('test_auc') and db_job.test_auc:
             result['test_auc'] = db_job.test_auc
-        if not result.get('f1_score') and db_job.test_f1:
-            result['f1_score'] = db_job.test_f1
+        if not result.get('test_f1') and db_job.test_f1:
+            result['test_f1'] = db_job.test_f1
         if not result.get('model_name') and db_job.model_name:
             result['model_name'] = db_job.model_name
-    
+
     # Extract metrics from training result
     model_name = result.get('model_name', 'unknown')
-    
-    # Build evaluation response
+
+    # Build evaluation response. Training actually persists these under
+    # test_precision/test_recall/test_f1/test_accuracy/test_specificity —
+    # not the unprefixed names this used to read, which is why every model
+    # showed 0/N/A here regardless of what it actually scored.
     evaluation = ModelEvaluationResponse(
         model_id=model_id,
         model_name=model_name,
         auc_roc=result.get('oof_auc', 0.0) or result.get('cv_auc', 0.0),
-        precision=result.get('precision', 0.0),
-        recall=result.get('recall', 0.0),
-        f1_score=result.get('f1_score', 0.0),
-        specificity=result.get('specificity'),
-        brier_score=result.get('brier_score', 0.0),
-        confusion_matrix=result.get('confusion_matrix', {
-            'true_positive': 0,
-            'true_negative': 0,
-            'false_positive': 0,
-            'false_negative': 0
-        }),
+        precision=result.get('test_precision') or 0.0,
+        recall=result.get('test_recall') or 0.0,
+        f1_score=result.get('test_f1') or 0.0,
+        specificity=result.get('test_specificity'),
+        brier_score=result.get('test_brier_score') or 0.0,
+        confusion_matrix={},
+        confusion_matrix_values=result.get('confusion_matrix_values'),
+        confusion_matrix_labels=result.get('confusion_matrix_labels'),
+        train_samples=result.get('train_samples'),
+        test_samples=result.get('test_samples'),
+        feature_count=result.get('n_features'),
         calibration_data=result.get('calibration_data')
     )
     

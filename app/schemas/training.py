@@ -225,7 +225,12 @@ class ModelEvaluationResponse(BaseModel):
     f1_score: float
     specificity: Optional[float] = None
     brier_score: float
-    confusion_matrix: Dict[str, int]
+    confusion_matrix: Dict[str, int] = Field(default_factory=dict)
+    confusion_matrix_values: Optional[List[List[int]]] = None  # NxN matrix, any class count
+    confusion_matrix_labels: Optional[List[str]] = None  # row/col order for confusion_matrix_values
+    train_samples: Optional[int] = None
+    test_samples: Optional[int] = None
+    feature_count: Optional[int] = None
     calibration_data: Optional[Dict] = None
 
 
