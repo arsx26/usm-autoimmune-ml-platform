@@ -43,6 +43,11 @@ class DatasetGenerator:
         self.db = db
         self.bridge_service = MLBridgeService(db)
         self.provenance_service = DataProvenanceService(db)
+        # Populated by _extract_base_features() with the raw-column "leaf" names
+        # (e.g. 'sledai') that auto/rule-based labeling used to derive a label -
+        # generate_training_dataset() excludes any feature column matching one of
+        # these, so a label never trivially leaks back in via the column it was computed from.
+        self._label_source_leaves: set = set()
         
     def generate_training_dataset(
         self,
@@ -55,6 +60,12 @@ class DatasetGenerator:
         scaling_strategy: str = 'standard',
         use_lasso_feature_selection: bool = True,
         lasso_alpha: float = 0.01,
+        lasso_manual_alpha: Optional[float] = None,
+        lasso_tie_breaking: str = 'min_cv_loss',
+        lasso_compute_correlations: bool = False,
+        lasso_compute_stability: bool = False,
+        lasso_n_resamples: int = 20,
+        lasso_analysis_type: str = 'auto',
         skip_preprocessing: bool = False,
         # NEW RESEARCH-ALIGNED PREPROCESSING PARAMETERS
         apply_imputation: bool = True,
@@ -84,6 +95,8 @@ class DatasetGenerator:
             scaling_strategy: 'standard' (StandardScaler), 'minmax' (MinMaxScaler), or 'robust' (RobustScaler)
             use_lasso_feature_selection: If True, applies LASSO to remove redundant/noisy features
             lasso_alpha: Regularization strength for LASSO (lower = more features kept)
+            lasso_analysis_type: 'auto' (default - infer classification vs. regression from the
+                target), or an explicit 'classification' / 'regression' override
             skip_preprocessing: If True, skips ALL ML preprocessing (scaling, LASSO) - ADVANCED USERS ONLY
             
             # NEW RESEARCH-ALIGNED PREPROCESSING (All Optional & Configurable)
@@ -304,8 +317,23 @@ class DatasetGenerator:
         id_cols = [col for col in df.columns if 'id' in col.lower() or 'record' in col.lower() or 'dataset_type' in col.lower()]
         # Also drop other label columns that are not the target (they're outputs, not features)
         other_label_cols = [col for col in df.columns if col.startswith('labels_') and col != target_column]
-        columns_to_drop = list(set(id_cols + other_label_cols + [target_column]))
-        
+        # Also drop the raw column(s) the target label was derived from (e.g. 'other_sledai'
+        # when the label was thresholded from 'sledai') - otherwise the model trivially
+        # "predicts" the label by reading it straight back off this proxy column.
+        leakage_source_cols = [
+            col for col in df.columns
+            if col != target_column and any(
+                col.lower() == leaf or col.lower().endswith('_' + leaf)
+                for leaf in self._label_source_leaves
+            )
+        ]
+        if leakage_source_cols:
+            logger.warning(
+                f"Excluding {len(leakage_source_cols)} column(s) from features because the "
+                f"target was derived from them (label leakage guard): {leakage_source_cols}"
+            )
+        columns_to_drop = list(set(id_cols + other_label_cols + leakage_source_cols + [target_column]))
+
         X = df.drop(columns=columns_to_drop)
         y = df[target_column]
         original_feature_names = X.columns.tolist()
@@ -345,40 +373,52 @@ class DatasetGenerator:
         
         logger.info(f"✅ Class validation passed: {unique_classes} classes found - {class_counts}")
         
-        logger.info(f"Feature matrix before LASSO: {X.shape}")
-        
-        # Step 5: LASSO Feature Selection (CRITICAL: Before train/test split to prevent leakage)
-        selected_features = None
-        if skip_preprocessing:
-            # Skip LASSO when skip_preprocessing=True
-            selected_features = original_feature_names
-            logger.info("LASSO feature selection SKIPPED (skip_preprocessing=True)")
-        elif use_lasso_feature_selection:
-            X, selected_features = self._lasso_feature_selection(
-                X, y, 
-                alpha=lasso_alpha, 
-                random_state=random_state
-            )
-            logger.info(f"After LASSO selection: {X.shape} ({len(selected_features)} features kept)")
-        else:
-            selected_features = original_feature_names
-            logger.info("LASSO feature selection skipped (use_lasso_feature_selection=False)")
-        
-        feature_names = X.columns.tolist()
-        
-        logger.info(f"Feature matrix: {X.shape}, Target: {len(y)} samples")
-        
-        # Step 5: Train/test split (stratified)
+        logger.info(f"Feature matrix before split: {X.shape}")
+
+        # Step 5: Train/test split FIRST (stratified). Everything after this
+        # point - LASSO/L1 feature selection, imputation, scaling - must fit
+        # only on X_train and merely transform X_test, or test-set values
+        # leak into feature selection and distort the "held-out" evaluation.
         from sklearn.model_selection import train_test_split
-        
+
         X_train, X_test, y_train, y_test = train_test_split(
             X, y,
             test_size=test_size,
             stratify=y,
             random_state=random_state
         )
-        
-        # Step 6: Create scaled versions for linear models (CONFIGURABLE)
+
+        # Step 6: L1 feature selection - fit on X_train only, transform-only on X_test
+        selected_features = None
+        feature_selection_report = None
+        if skip_preprocessing:
+            # Skip LASSO when skip_preprocessing=True
+            selected_features = original_feature_names
+            logger.info("L1 feature selection SKIPPED (skip_preprocessing=True)")
+        elif use_lasso_feature_selection:
+            X_train, X_test, selected_features, feature_selection_report = self._lasso_feature_selection(
+                X_train, y_train,
+                X_test=X_test,
+                alpha=lasso_alpha,
+                random_state=random_state,
+                manual_alpha=lasso_manual_alpha,
+                tie_breaking=lasso_tie_breaking,
+                compute_correlations=lasso_compute_correlations,
+                compute_stability=lasso_compute_stability,
+                n_resamples=lasso_n_resamples,
+                analysis_type=lasso_analysis_type,
+                categorical_source_columns=(feature_pipeline.categorical_columns if feature_pipeline else None)
+            )
+            logger.info(f"After L1 selection: train={X_train.shape}, test={X_test.shape} ({len(selected_features)} features kept)")
+        else:
+            selected_features = original_feature_names
+            logger.info("L1 feature selection skipped (use_lasso_feature_selection=False)")
+
+        feature_names = X_train.columns.tolist()
+
+        logger.info(f"Feature matrix: train={X_train.shape}, test={X_test.shape}")
+
+        # Step 7: Create scaled versions for linear models (CONFIGURABLE)
         scaler = None
         X_train_scaled = None
         X_test_scaled = None
@@ -422,7 +462,7 @@ class DatasetGenerator:
             
             logger.info(f"  Scaled features created: {X_train_scaled.shape}")
         
-        # Step 7: Compile metadata
+        # Step 8: Compile metadata
         metadata = {
             "generated_at": datetime.utcnow().isoformat(),
             "batch_id": batch_id,
@@ -441,6 +481,7 @@ class DatasetGenerator:
             "lasso_applied": use_lasso_feature_selection,
             "lasso_alpha": lasso_alpha if use_lasso_feature_selection else None,
             "features_removed_by_lasso": len(original_feature_names) - len(feature_names) if use_lasso_feature_selection else 0,
+            "feature_selection_report": feature_selection_report,
             "random_state": random_state,
             "scaling_strategy": scaling_strategy if create_separate_feature_sets else None,
             "has_scaled_features": create_separate_feature_sets,
@@ -594,6 +635,25 @@ class DatasetGenerator:
         df = pd.DataFrame(rows)
         logger.info(f"Extracted dataframe shape: {df.shape}")
         
+        # Before dropping labeling metadata, record which raw column(s) each label was
+        # DERIVED FROM (e.g. a 'labels_disease_classification' built by thresholding
+        # 'sledai'). That raw column must not also be used as a feature, or the model
+        # trivially "predicts" the label by reading it straight back off this proxy.
+        # The metadata columns themselves (and their *_source_column/auto_label_source
+        # values) are plain strings naming a JSONB leaf key, never the real feature data.
+        source_cols = [
+            col for col in df.columns
+            if col.endswith('_labeling_metadata_source_column') or
+            col.endswith('_labeling_metadata_auto_label_source')
+        ]
+        for col in source_cols:
+            for raw_value in df[col].dropna().unique():
+                raw_value = str(raw_value).strip()
+                if raw_value:
+                    self._label_source_leaves.add(raw_value.split('.')[-1].lower())
+        if self._label_source_leaves:
+            logger.info(f"Label-source leaf names to exclude from features: {sorted(self._label_source_leaves)}")
+
         # Drop internal metadata columns (start with '_') — these are never features.
         # Keeps labels_disease_severity, labels_disease_classification, labels_custom etc.
         metadata_cols = [col for col in df.columns if col.startswith('_')]
@@ -947,107 +1007,564 @@ class DatasetGenerator:
         
         return df_filtered
     
+    # Below this, a coefficient is treated as "not selected" - a numerical-
+    # stability convention (L1 rarely drives a kept coefficient to exactly
+    # zero), not a significance threshold.
+    _L1_SELECTION_TOLERANCE = 1e-5
+
     def _lasso_feature_selection(
         self,
-        X: pd.DataFrame,
-        y: pd.Series,
+        X_train: pd.DataFrame,
+        y_train: pd.Series,
+        X_test: Optional[pd.DataFrame] = None,
         alpha: float = 0.01,
-        random_state: int = 42
-    ) -> Tuple[pd.DataFrame, List[str]]:
+        random_state: int = 42,
+        manual_alpha: Optional[float] = None,
+        tie_breaking: str = 'min_cv_loss',
+        compute_correlations: bool = False,
+        correlation_threshold: float = 0.80,
+        compute_stability: bool = False,
+        n_resamples: int = 20,
+        analysis_type: str = 'auto',
+        categorical_source_columns: Optional[List[str]] = None
+    ) -> Tuple[pd.DataFrame, Optional[pd.DataFrame], List[str], Dict]:
         """
-        Apply LASSO (L1 regularization) to remove redundant/noisy features
-        
-        CRITICAL: This runs BEFORE train/test split to prevent data leakage
-        The entire dataset is used for feature selection, then split afterward
-        
+        Apply L1-regularized feature selection to remove redundant/noisy features.
+
+        Fits everything - the imputer, the scaler, and the L1 model itself -
+        on X_train only. X_test (if given) is only ever transformed with the
+        already-fitted imputer/scaler and sliced to the chosen columns, never
+        used to fit anything; fitting on data that includes the test set
+        would leak test-set information into which features get selected and
+        how they're scaled.
+
+        Classification targets (the common case here - disease labels) use
+        L1-regularized logistic regression, not Lasso regression on a
+        label-encoded target: class codes (0/1/2/...) are nominal IDs, not a
+        continuous quantity, so regressing against them treats one class as
+        literally "more" than another in a way that has no real meaning.
+        Lasso regression is used only when the target is genuinely continuous.
+
         Args:
-            X: Feature matrix
-            y: Target variable
-            alpha: Regularization strength (lower = more features kept)
-                   - 0.001: Very weak regularization (most features kept)
-                   - 0.01: Moderate (recommended default)
-                   - 0.1: Strong (aggressive feature removal)
+            X_train: Training feature matrix (selection is fit on this only)
+            y_train: Training target (already label-encoded upstream if it was categorical)
+            X_test: Optional held-out feature matrix, transformed (never fit) to match
+            alpha: Regularization strength used for the continuous/Lasso path
+                   (ignored for the classification path, which cross-validates its own grid)
             random_state: Random seed
-        
+            manual_alpha: If given, skip the CV search entirely and fit once at this
+                strength (interpreted as alpha for the continuous path, or as C=1/alpha
+                for the classification path) - this is the "advanced user" escape hatch
+                from the default cross-validated alpha.
+            tie_breaking: 'min_cv_loss' (default - pick the candidate with the best mean
+                CV score, same as sklearn's own LogisticRegressionCV/LassoCV refit) or
+                'one_standard_error' (pick the most-regularized candidate whose mean CV
+                score is still within one standard error of the best - a more parsimonious,
+                less overfitting-prone choice). Ignored when manual_alpha is set.
+            compute_correlations: If True, also return Pearson/Spearman correlation pairs
+                among training features with |r| >= correlation_threshold.
+            correlation_threshold: Threshold for flagging a correlated pair.
+            compute_stability: If True, also return per-feature selection frequency across
+                n_resamples bootstrap resamples of the training data.
+            n_resamples: Number of resamples for the stability check (10-100 typical).
+            analysis_type: 'auto' (default - infer classification vs. regression from the
+                target, same heuristic as before), or an explicit 'classification' /
+                'regression' override for a target the heuristic would otherwise misread
+                (e.g. a continuous score measured only in a few whole-number units).
+            categorical_source_columns: Original column names that were one-hot encoded
+                upstream (e.g. ['ethnicity', 'sex']), if known. When given, the report's
+                coefficients/stability are additionally grouped back to these original
+                variables (a variable counts as selected if any of its encoded columns
+                is) alongside the existing per-encoded-column detail.
+
         Returns:
-            Tuple of (filtered feature matrix, list of selected feature names)
+            (X_train filtered to selected features, X_test filtered to the same
+            features or None, list of selected feature names, a report dict with
+            warnings/coefficients/correlation_pairs/stability/reproducibility info)
         """
-        logger.info(f"Applying LASSO feature selection (alpha={alpha})...")
-        
-        from sklearn.linear_model import LassoCV
+        logger.info(f"Applying L1 feature selection (alpha={alpha})...")
+
+        import warnings as _warnings
         from sklearn.preprocessing import StandardScaler
         from sklearn.impute import SimpleImputer
-        
-        # Handle missing values with robust imputation
-        # Only numeric columns for LASSO
-        numeric_cols = X.select_dtypes(include=[np.number]).columns.tolist()
-        X_numeric = X[numeric_cols].copy()
-        
-        # Drop columns that are entirely NaN (can't be imputed)
-        all_nan_cols = X_numeric.columns[X_numeric.isna().all()].tolist()
+        from sklearn.exceptions import ConvergenceWarning
+
+        report_warnings: List[str] = []
+
+        if analysis_type not in ('auto', 'classification', 'regression'):
+            report_warnings.append(
+                f"Unrecognized analysis_type '{analysis_type}' - falling back to 'auto'."
+            )
+            analysis_type = 'auto'
+
+        # Numeric columns, plus already one-hot-encoded categorical columns -
+        # those come back from FeatureEngineeringPipeline as boolean dummy
+        # columns (e.g. 'ethnicity_Chinese'), which `np.number` alone does not
+        # match. Without 'bool' here, every categorical predictor is silently
+        # dropped from feature selection despite already being numeric-ready.
+        numeric_cols = X_train.select_dtypes(include=[np.number, 'bool']).columns.tolist()
+        X_train_numeric = X_train[numeric_cols].copy()
+        bool_cols = X_train_numeric.select_dtypes(include='bool').columns
+        if len(bool_cols) > 0:
+            X_train_numeric[bool_cols] = X_train_numeric[bool_cols].astype(float)
+
+        # Drop columns that are entirely NaN in training data (can't be imputed)
+        all_nan_cols = X_train_numeric.columns[X_train_numeric.isna().all()].tolist()
         if all_nan_cols:
-            logger.warning(f"  Dropping {len(all_nan_cols)} all-NaN columns: {all_nan_cols[:5]}...")
-            X_numeric = X_numeric.drop(columns=all_nan_cols)
-            numeric_cols = X_numeric.columns.tolist()
-        
-        # Impute remaining missing values (mean strategy)
+            msg = f"Dropping {len(all_nan_cols)} all-NaN columns: {all_nan_cols[:5]}..."
+            logger.warning(f"  {msg}")
+            report_warnings.append(msg)
+            X_train_numeric = X_train_numeric.drop(columns=all_nan_cols)
+            numeric_cols = X_train_numeric.columns.tolist()
+
+        # Constant columns contribute nothing to L1 selection (zero variance -> zero
+        # coefficient) and are worth flagging rather than silently ignoring.
+        constant_cols = [c for c in numeric_cols if X_train_numeric[c].nunique(dropna=True) <= 1]
+        if constant_cols:
+            msg = f"{len(constant_cols)} constant column(s) carry no signal and will never be selected: {constant_cols[:5]}..."
+            logger.warning(f"  {msg}")
+            report_warnings.append(msg)
+
+        # Impute + scale - fit on X_train only
         imputer = SimpleImputer(strategy='mean')
-        X_imputed_array = imputer.fit_transform(X_numeric)
-        X_imputed = pd.DataFrame(
-            X_imputed_array,
+        X_train_imputed = pd.DataFrame(
+            imputer.fit_transform(X_train_numeric),
             columns=numeric_cols,
-            index=X_numeric.index
+            index=X_train_numeric.index
         )
-        
-        logger.info(f"  Imputed missing values in {len(numeric_cols)} numeric features")
-        
-        X_clean = X_imputed
-        
-        # Scale features for LASSO (L1 is scale-sensitive)
         scaler = StandardScaler()
-        X_scaled = scaler.fit_transform(X_clean)
-        
-        # Encode target variable for LASSO (convert categorical labels to numeric)
-        from sklearn.preprocessing import LabelEncoder
-        label_encoder = LabelEncoder()
-        y_encoded = label_encoder.fit_transform(y)
-        logger.info(f"  Encoded {len(label_encoder.classes_)} target classes: {label_encoder.classes_}")
-        
-        # Fit LASSO with cross-validation
-        lasso = LassoCV(
-            alphas=[alpha * 0.1, alpha, alpha * 10],  # Try 3 alpha values
-            cv=5,
-            random_state=random_state,
-            max_iter=5000
-        )
-        
-        lasso.fit(X_scaled, y_encoded)
-        
-        # Get feature importances (non-zero coefficients)
-        feature_importances = np.abs(lasso.coef_)
-        
-        # Select features with non-zero coefficients
-        selected_mask = feature_importances > 1e-5  # Small threshold for numerical stability
-        selected_features = X_clean.columns[selected_mask].tolist()
-        
+        X_train_scaled = scaler.fit_transform(X_train_imputed)
+
+        logger.info(f"  Imputed/scaled {len(numeric_cols)} numeric features (fit on training set only)")
+
+        # Target was already label-encoded upstream if it was categorical. By
+        # default ('auto'), a small number of distinct whole-number values
+        # means classification; anything else is treated as a genuinely
+        # continuous target. A caller can override this heuristic explicitly
+        # via analysis_type for an edge case it gets wrong (e.g. a continuous
+        # clinical score measured only in a few whole-number units).
+        y_clean = y_train.dropna()
+        n_unique = y_clean.nunique()
+        if analysis_type == 'classification':
+            is_classification = True
+            if n_unique > 20:
+                report_warnings.append(
+                    f"analysis_type='classification' was forced, but the target has {n_unique} "
+                    f"distinct values - double-check this isn't actually a continuous measurement."
+                )
+        elif analysis_type == 'regression':
+            is_classification = False
+        else:
+            is_classification = n_unique <= 20 and np.allclose(y_clean % 1, 0)
+
+        if is_classification and n_unique < 2:
+            msg = "Target has fewer than 2 classes in the training split - L1 selection is impossible; keeping all numeric features."
+            logger.warning(f"  ⚠️ {msg}")
+            report_warnings.append(msg)
+            selected_features = numeric_cols
+            coefficients = {f: 0.0 for f in selected_features}
+            report = self._build_l1_report(
+                report_warnings, coefficients, mode='skipped', tie_breaking=tie_breaking,
+                alpha_used=None, c_used=None, is_classification=is_classification,
+                random_state=random_state, correlation_pairs=None, stability=None,
+                coefficients_by_variable=self._group_categorical_results(
+                    coefficients, categorical_source_columns, selected_columns=set(selected_features)
+                ),
+                stability_by_variable=None, analysis_type=analysis_type
+            )
+            return self._slice_l1_output(X_train_imputed, X_test, numeric_cols, imputer, selected_features) + (report,)
+
+        # Fast, unchanged path: default CV behaviour (same code that was verified
+        # against production data) when no advanced option is requested. Advanced
+        # options (manual alpha, one-SE tie-breaking) route through a manual CV
+        # loop below instead, so the default training-time behaviour never changes.
+        use_default_cv_path = manual_alpha is None and tie_breaking == 'min_cv_loss'
+
+        candidates = 1.0 / np.logspace(-5, -1, 30) if is_classification else np.logspace(-5, -1, 30)
+        chosen_param = None
+        n_candidates_evaluated = None
+        caught_convergence_warnings: List[str] = []
+
+        if is_classification:
+            from sklearn.linear_model import LogisticRegression, LogisticRegressionCV
+            from sklearn.model_selection import StratifiedKFold
+
+            smallest_class = int(y_train.value_counts().min())
+            if smallest_class < 2:
+                msg = f"Smallest class has only {smallest_class} sample(s) in the training split - cross-validated folds can't be stratified reliably; using 2 folds."
+                logger.warning(f"  ⚠️ {msg}")
+                report_warnings.append(msg)
+            n_splits = max(2, min(5, smallest_class))
+            cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=random_state)
+
+            if manual_alpha is not None:
+                chosen_param = 1.0 / manual_alpha
+                logger.info(f"  Target is categorical ({n_unique} classes) - using manual C={chosen_param:.6f} (alpha={manual_alpha})")
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = LogisticRegression(penalty='l1', solver='saga', C=chosen_param, max_iter=5000, random_state=random_state)
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                coefs = model.coef_
+                best_strength_log = f"Manual C: {chosen_param:.6f}"
+            elif use_default_cv_path:
+                logger.info(f"  Target is categorical ({n_unique} classes) - using L1 logistic regression with {n_splits}-fold stratified CV")
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = LogisticRegressionCV(
+                        Cs=candidates, cv=cv, penalty='l1', solver='saga', max_iter=5000, random_state=random_state
+                    )
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                coefs = model.coef_
+                chosen_param = float(np.ravel(model.C_)[0])
+                best_strength_log = f"Best C: {model.C_}"
+            else:
+                logger.info(
+                    f"  Target is categorical ({n_unique} classes) - manual CV search "
+                    f"with {n_splits}-fold stratified CV, tie-breaking={tie_breaking}"
+                )
+                chosen_param, score_table = self._manual_cv_search(
+                    X_train_scaled, y_train, candidates, is_classification=True, cv=cv, tie_breaking=tie_breaking
+                )
+                n_candidates_evaluated = len(score_table)
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = LogisticRegression(penalty='l1', solver='saga', C=chosen_param, max_iter=5000, random_state=random_state)
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                coefs = model.coef_
+                best_strength_log = f"Chosen C ({tie_breaking}): {chosen_param:.6f}"
+
+            # Multiclass fits one coefficient row per class - a feature counts
+            # as selected if ANY class's coefficient uses it.
+            feature_importances = np.max(np.abs(coefs), axis=0) if coefs.ndim > 1 else np.abs(coefs[0])
+            signed_coefs = coefs[0] if coefs.ndim == 1 or coefs.shape[0] == 1 else np.max(coefs, axis=0)
+            alpha_used, c_used = (1.0 / chosen_param if chosen_param else None), chosen_param
+        else:
+            from sklearn.linear_model import Lasso, LassoCV
+            logger.info("  Target is continuous - using Lasso regression")
+
+            if manual_alpha is not None:
+                chosen_param = manual_alpha
+                logger.info(f"  Using manual alpha={chosen_param}")
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = Lasso(alpha=chosen_param, random_state=random_state, max_iter=5000)
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                best_strength_log = f"Manual alpha: {chosen_param}"
+            elif use_default_cv_path:
+                # Search a wide log-spaced grid rather than 3 points around the fixed
+                # `alpha` default - for small clinical cohorts (~100 samples) the right
+                # strength is usually far below 0.01, and a narrow grid centered on too
+                # high a guess silently over-prunes to 1-2 features.
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = LassoCV(alphas=candidates, cv=5, random_state=random_state, max_iter=5000)
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                chosen_param = float(model.alpha_)
+                best_strength_log = f"Best alpha: {model.alpha_:.6f}"
+            else:
+                from sklearn.model_selection import KFold
+                cv = KFold(n_splits=5, shuffle=True, random_state=random_state)
+                logger.info(f"  Manual CV search over alpha grid, tie-breaking={tie_breaking}")
+                chosen_param, score_table = self._manual_cv_search(
+                    X_train_scaled, y_train, candidates, is_classification=False, cv=cv, tie_breaking=tie_breaking
+                )
+                n_candidates_evaluated = len(score_table)
+                with _warnings.catch_warnings(record=True) as caught:
+                    _warnings.simplefilter("always", ConvergenceWarning)
+                    model = Lasso(alpha=chosen_param, random_state=random_state, max_iter=5000)
+                    model.fit(X_train_scaled, y_train)
+                    caught_convergence_warnings = [str(w.message) for w in caught if issubclass(w.category, ConvergenceWarning)]
+                best_strength_log = f"Chosen alpha ({tie_breaking}): {chosen_param:.6f}"
+
+            feature_importances = np.abs(model.coef_)
+            signed_coefs = model.coef_
+            alpha_used, c_used = chosen_param, None
+
+        if caught_convergence_warnings:
+            msg = f"Solver did not fully converge ({len(caught_convergence_warnings)} warning(s)) - results may be unstable. Consider a higher manual alpha or more iterations."
+            logger.warning(f"  ⚠️ {msg}")
+            report_warnings.append(msg)
+
+        selected_mask = feature_importances > self._L1_SELECTION_TOLERANCE
+        selected_features = X_train_imputed.columns[selected_mask].tolist()
+        coefficients = {col: float(signed_coefs[i]) for i, col in enumerate(X_train_imputed.columns)}
+
         if len(selected_features) == 0:
-            logger.warning(f"⚠️  LASSO selected 0 features (alpha={alpha} too high). Keeping all numeric features.")
-            return X_clean, X_clean.columns.tolist()
-        
-        # Log feature selection results
-        n_removed = len(X_clean.columns) - len(selected_features)
-        logger.info(f"  LASSO selected {len(selected_features)}/{len(X_clean.columns)} features (removed {n_removed})")
-        logger.info(f"  Best alpha: {lasso.alpha_:.4f}")
-        
-        # Show top 10 most important features
-        top_idx = np.argsort(feature_importances[selected_mask])[-10:][::-1]
-        top_features = [selected_features[i] for i in top_idx]
-        logger.info(f"  Top 10 features by LASSO importance:")
-        for i, feat in enumerate(top_features, 1):
-            imp = feature_importances[selected_mask][top_idx[i-1]]
-            logger.info(f"    {i}. {feat}: {imp:.4f}")
-        
-        # Return filtered dataframe (only selected numeric features)
-        X_filtered = X_clean[selected_features].copy()
-        
-        return X_filtered, selected_features
+            msg = f"L1 selection kept 0 features (strength too high). Keeping all numeric features."
+            logger.warning(f"  ⚠️ {msg}")
+            report_warnings.append(msg)
+            selected_features = X_train_imputed.columns.tolist()
+        else:
+            n_removed = len(X_train_imputed.columns) - len(selected_features)
+            logger.info(f"  Selected {len(selected_features)}/{len(X_train_imputed.columns)} features (removed {n_removed})")
+            logger.info(f"  {best_strength_log}")
+
+            top_idx = np.argsort(feature_importances[selected_mask])[-10:][::-1]
+            top_features = [selected_features[i] for i in top_idx]
+            logger.info("  Top features by L1 importance:")
+            for i, feat in enumerate(top_features, 1):
+                imp = feature_importances[selected_mask][top_idx[i - 1]]
+                logger.info(f"    {i}. {feat}: {imp:.4f}")
+
+        correlation_pairs = None
+        if compute_correlations:
+            correlation_pairs = self._compute_correlation_pairs(X_train_imputed, correlation_threshold)
+
+        stability = None
+        if compute_stability:
+            stability = self._run_selection_stability(
+                X_train_imputed, y_train, is_classification, chosen_param, n_resamples, random_state
+            )
+
+        # Group one-hot-encoded dummy columns back to their original
+        # categorical variable for interpretable reporting (e.g. is
+        # "ethnicity" selected, not just "ethnicity_Chinese"), alongside the
+        # existing per-encoded-column detail above.
+        coefficients_by_variable = self._group_categorical_results(
+            coefficients, categorical_source_columns, selected_columns=set(selected_features)
+        )
+        stability_by_variable = (
+            self._group_categorical_results(stability, categorical_source_columns)
+            if stability else None
+        )
+
+        report = self._build_l1_report(
+            report_warnings, coefficients, mode=('manual' if manual_alpha is not None else 'cv'),
+            tie_breaking=tie_breaking, alpha_used=alpha_used, c_used=c_used,
+            is_classification=is_classification, random_state=random_state,
+            correlation_pairs=correlation_pairs, stability=stability,
+            n_candidates_evaluated=n_candidates_evaluated,
+            coefficients_by_variable=coefficients_by_variable,
+            stability_by_variable=stability_by_variable,
+            analysis_type=analysis_type
+        )
+
+        return self._slice_l1_output(X_train_imputed, X_test, numeric_cols, imputer, selected_features) + (report,)
+
+    def _slice_l1_output(self, X_train_imputed, X_test, numeric_cols, imputer, selected_features):
+        X_train_out = X_train_imputed[selected_features].copy()
+
+        X_test_out = None
+        if X_test is not None:
+            X_test_numeric = X_test[numeric_cols].copy()
+            X_test_imputed = pd.DataFrame(
+                imputer.transform(X_test_numeric),
+                columns=numeric_cols,
+                index=X_test_numeric.index
+            )
+            X_test_out = X_test_imputed[selected_features].copy()
+
+        return (X_train_out, X_test_out, selected_features)
+
+    def _build_l1_report(
+        self, warnings_list, coefficients, mode, tie_breaking, alpha_used, c_used,
+        is_classification, random_state, correlation_pairs, stability, n_candidates_evaluated=None,
+        coefficients_by_variable=None, stability_by_variable=None, analysis_type='auto'
+    ) -> Dict:
+        import sklearn
+        return {
+            'warnings': warnings_list,
+            'coefficients': coefficients,
+            'coefficients_by_variable': coefficients_by_variable,
+            'mode': mode,
+            'tie_breaking': tie_breaking,
+            'alpha_used': alpha_used,
+            'C_used': c_used,
+            'is_classification': is_classification,
+            'analysis_type': analysis_type,
+            'correlation_pairs': correlation_pairs,
+            'stability': stability,
+            'stability_by_variable': stability_by_variable,
+            'reproducibility': {
+                'random_state': random_state,
+                'selection_tolerance': self._L1_SELECTION_TOLERANCE,
+                'sklearn_version': sklearn.__version__,
+                'numpy_version': np.__version__,
+                'pandas_version': pd.__version__,
+                'n_candidates_evaluated': n_candidates_evaluated,
+                'generated_at': datetime.utcnow().isoformat()
+            }
+        }
+
+    def _group_categorical_results(
+        self,
+        per_column_values: Dict[str, float],
+        categorical_source_columns: Optional[List[str]],
+        selected_columns: Optional[set] = None,
+    ) -> Optional[Dict[str, Dict]]:
+        """
+        Groups one-hot-encoded dummy columns (e.g. 'ethnicity_Chinese',
+        'ethnicity_Malay') back to their original categorical variable
+        ('ethnicity') for interpretable reporting - ordinary LASSO has no
+        way to select or drop all of a variable's levels together, so without
+        this grouping "is ethnicity selected?" has no single answer.
+
+        Any column not matching a '{original}_<value>' prefix from
+        categorical_source_columns passes through unchanged under its own
+        name, so the grouped view still covers every feature. Returns None
+        when no categorical source columns were supplied - nothing to group.
+        """
+        if not categorical_source_columns:
+            return None
+
+        groups: Dict[str, Dict] = {}
+        grouped_dummy_cols: set = set()
+
+        for orig_col in categorical_source_columns:
+            prefix = f"{orig_col}_"
+            matches = [c for c in per_column_values if c.startswith(prefix)]
+            if not matches:
+                continue
+            values = [per_column_values[c] for c in matches]
+            entry = {
+                'encoded_columns': matches,
+                'max_abs_value': float(max(abs(v) for v in values)),
+            }
+            if selected_columns is not None:
+                entry['selected'] = any(c in selected_columns for c in matches)
+            groups[orig_col] = entry
+            grouped_dummy_cols.update(matches)
+
+        for col, val in per_column_values.items():
+            if col in grouped_dummy_cols:
+                continue
+            entry = {'encoded_columns': [col], 'max_abs_value': float(abs(val))}
+            if selected_columns is not None:
+                entry['selected'] = col in selected_columns
+            groups[col] = entry
+
+        return groups
+
+    def _compute_correlation_pairs(self, X: pd.DataFrame, threshold: float = 0.80, max_pairs: int = 50) -> List[Dict]:
+        """Pearson + Spearman correlation among training features, flagging |pearson| >= threshold."""
+        if X.shape[1] < 2:
+            return []
+        pearson = X.corr(method='pearson')
+        spearman = X.corr(method='spearman')
+        cols = pearson.columns.tolist()
+        pairs = []
+        for i in range(len(cols)):
+            for j in range(i + 1, len(cols)):
+                p = pearson.iloc[i, j]
+                if pd.notna(p) and abs(p) >= threshold:
+                    pairs.append({
+                        'feature_a': cols[i],
+                        'feature_b': cols[j],
+                        'pearson': float(p),
+                        'spearman': float(spearman.iloc[i, j]) if pd.notna(spearman.iloc[i, j]) else None
+                    })
+        pairs.sort(key=lambda r: abs(r['pearson']), reverse=True)
+        return pairs[:max_pairs]
+
+    def _manual_cv_search(self, X_scaled, y, candidates, is_classification: bool, cv, tie_breaking: str):
+        """
+        Manual CV loop so we can apply a one-standard-error tie-breaking rule
+        sklearn's own LogisticRegressionCV/LassoCV don't expose uniformly.
+        Returns (chosen_candidate, score_table) where score_table has one
+        {'candidate', 'mean_score', 'se_score'} entry per evaluated candidate.
+        """
+        from sklearn.linear_model import LogisticRegression, Lasso
+        from sklearn.metrics import roc_auc_score, r2_score
+
+        score_table = []
+        split_arg = (X_scaled, y) if is_classification else (X_scaled,)
+        for cand in candidates:
+            fold_scores = []
+            for train_idx, val_idx in cv.split(*split_arg):
+                X_tr, X_val = X_scaled[train_idx], X_scaled[val_idx]
+                y_tr, y_val = y.iloc[train_idx], y.iloc[val_idx]
+                try:
+                    if is_classification:
+                        if y_tr.nunique() < 2:
+                            continue
+                        m = LogisticRegression(penalty='l1', solver='saga', C=cand, max_iter=2000, random_state=0)
+                        m.fit(X_tr, y_tr)
+                        proba = m.predict_proba(X_val)
+                        if len(np.unique(y_val)) < 2:
+                            score = m.score(X_val, y_val)
+                        elif proba.shape[1] == 2:
+                            score = roc_auc_score(y_val, proba[:, 1])
+                        else:
+                            score = roc_auc_score(y_val, proba, multi_class='ovr', labels=m.classes_)
+                    else:
+                        m = Lasso(alpha=cand, max_iter=2000, random_state=0)
+                        m.fit(X_tr, y_tr)
+                        score = r2_score(y_val, m.predict(X_val))
+                    fold_scores.append(score)
+                except Exception:
+                    continue
+            if fold_scores:
+                score_table.append({
+                    'candidate': float(cand),
+                    'mean_score': float(np.mean(fold_scores)),
+                    'se_score': float(np.std(fold_scores, ddof=1) / np.sqrt(len(fold_scores))) if len(fold_scores) > 1 else 0.0
+                })
+
+        if not score_table:
+            return float(candidates[len(candidates) // 2]), score_table
+
+        best = max(score_table, key=lambda r: r['mean_score'])
+        if tie_breaking == 'one_standard_error':
+            threshold = best['mean_score'] - best['se_score']
+            eligible = [r for r in score_table if r['mean_score'] >= threshold]
+            # More regularization = smaller C (classification) or larger alpha (continuous).
+            chosen = min(eligible, key=lambda r: r['candidate']) if is_classification else max(eligible, key=lambda r: r['candidate'])
+            return chosen['candidate'], score_table
+
+        return best['candidate'], score_table
+
+    def _run_selection_stability(self, X_train_imputed, y_train, is_classification, chosen_param, n_resamples, random_state) -> Dict[str, float]:
+        """
+        Repeatedly refit on bootstrap resamples of the (already imputed) training
+        data at the already-chosen alpha/C, and report how often each feature's
+        coefficient clears the selection tolerance - a quick, interpretable proxy
+        for how sensitive the selection is to exactly which patients are in the
+        training set.
+        """
+        from sklearn.preprocessing import StandardScaler
+        from sklearn.linear_model import LogisticRegression, Lasso
+        from sklearn.utils import resample
+
+        n_resamples = max(10, min(100, n_resamples))
+        counts = {col: 0 for col in X_train_imputed.columns}
+        n_ok = 0
+        rng = np.random.RandomState(random_state)
+
+        for i in range(n_resamples):
+            seed = int(rng.randint(0, 1_000_000))
+            try:
+                if is_classification:
+                    X_res, y_res = resample(X_train_imputed, y_train, stratify=y_train, random_state=seed)
+                else:
+                    X_res, y_res = resample(X_train_imputed, y_train, random_state=seed)
+                if is_classification and y_res.nunique() < 2:
+                    continue
+                scaler = StandardScaler()
+                X_res_scaled = scaler.fit_transform(X_res)
+                if is_classification:
+                    c_val = chosen_param if chosen_param else 1.0
+                    m = LogisticRegression(penalty='l1', solver='saga', C=c_val, max_iter=2000, random_state=seed)
+                    m.fit(X_res_scaled, y_res)
+                    coefs = m.coef_
+                    importances = np.max(np.abs(coefs), axis=0) if coefs.ndim > 1 else np.abs(coefs[0])
+                else:
+                    a_val = chosen_param if chosen_param else 0.01
+                    m = Lasso(alpha=a_val, max_iter=2000, random_state=seed)
+                    m.fit(X_res_scaled, y_res)
+                    importances = np.abs(m.coef_)
+                for j, col in enumerate(X_train_imputed.columns):
+                    if importances[j] > self._L1_SELECTION_TOLERANCE:
+                        counts[col] += 1
+                n_ok += 1
+            except Exception:
+                continue
+
+        if n_ok == 0:
+            return {}
+        frequencies = {col: round(count / n_ok, 3) for col, count in counts.items()}
+        return dict(sorted(frequencies.items(), key=lambda kv: kv[1], reverse=True))

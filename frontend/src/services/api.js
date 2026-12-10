@@ -551,11 +551,12 @@ export const flexibleAPI = {
    * @param {number} limit - Number of uploads to retrieve
    * @param {boolean} includeStaging - Include preview uploads
    * @param {boolean} includeSaved - Include saved datasets
-   * @returns {Promise<{total: number, uploads: array}>}
+   * @param {boolean} ownerOnly - If true, only the current user's own uploads (default: false, matches prior behavior)
+   * @returns {Promise<{total: number, uploads: array, owner_only: boolean}>}
    */
-  getRecentUploads: async (limit = 20, includeStaging = true, includeSaved = true) => {
+  getRecentUploads: async (limit = 20, includeStaging = true, includeSaved = true, ownerOnly = false) => {
     const response = await api.get('/flexible/recent-uploads', {
-      params: { limit, include_staging: includeStaging, include_saved: includeSaved }
+      params: { limit, include_staging: includeStaging, include_saved: includeSaved, owner_only: ownerOnly }
     });
     return response.data;
   },
@@ -841,6 +842,124 @@ export const dashboardAPI = {
   },
 };
 
+// Clinical Review Comments API
+export const commentsAPI = {
+  /**
+   * List all comments on an artifact (labeling_ruleset | preprocessing_run | trained_model | scorecard)
+   */
+  list: async (artifactType, artifactId) => {
+    const response = await api.get('/comments', {
+      params: { artifact_type: artifactType, artifact_id: artifactId },
+    });
+    return response.data;
+  },
+
+  create: async (artifactType, artifactId, body) => {
+    const response = await api.post('/comments', {
+      artifact_type: artifactType,
+      artifact_id: String(artifactId),
+      body,
+    });
+    return response.data;
+  },
+
+  resolve: async (commentId) => {
+    const response = await api.patch(`/comments/${commentId}/resolve`);
+    return response.data;
+  },
+
+  reopen: async (commentId) => {
+    const response = await api.patch(`/comments/${commentId}/reopen`);
+    return response.data;
+  },
+};
+
+// Pipeline Run Versioning/Lineage API
+export const pipelineRunAPI = {
+  get: async (batchId) => {
+    const response = await api.get(`/pipeline-runs/${batchId}`);
+    return response.data;
+  },
+
+  getByJob: async (jobId) => {
+    const response = await api.get(`/pipeline-runs/by-job/${jobId}`);
+    return response.data;
+  },
+
+  // Cross-researcher continuation (backlog #10)
+  list: async (mineOnly = false, limit = 100) => {
+    const response = await api.get('/pipeline-runs', { params: { mine_only: mineOnly, limit } });
+    return response.data;
+  },
+
+  fork: async (batchId) => {
+    const response = await api.post(`/pipeline-runs/${batchId}/fork`);
+    return response.data;
+  },
+
+  getLineage: async (batchId) => {
+    const response = await api.get(`/pipeline-runs/${batchId}/lineage`);
+    return response.data;
+  },
+
+  // ML Prep UX fixes (backlog #5) - persist wizard choices server-side
+  setTargetConfig: async (batchId, config) => {
+    const response = await api.put(`/pipeline-runs/${batchId}/target-config`, config);
+    return response.data;
+  },
+
+  confirmFeatureSelection: async (batchId, payload) => {
+    const response = await api.put(`/pipeline-runs/${batchId}/feature-selection-confirm`, payload);
+    return response.data;
+  },
+};
+
+// Aggregated Clinical Review API
+export const reviewAPI = {
+  getSummary: async () => {
+    const response = await api.get('/review/summary');
+    return response.data;
+  },
+
+  // Plain-English translation of the dashboard's numbers (AUC, counts) for
+  // clinicians who aren't data scientists. May take a few seconds (LLM),
+  // so call this separately/lazily rather than blocking on it.
+  getPlainSummary: async (patientsThisWeek = 0) => {
+    const response = await api.get('/review/plain-summary', {
+      params: { patients_this_week: patientsThisWeek },
+      timeout: 20000,
+    });
+    return response.data;
+  },
+
+  signOff: async (artifactType, artifactId, status, note) => {
+    const response = await api.post('/review/sign-off', {
+      artifact_type: artifactType,
+      artifact_id: String(artifactId),
+      status,
+      note,
+    });
+    return response.data;
+  },
+
+  // Plain-English + SHAP explanation of one model's score, for the Review
+  // page's "why this score?" panel. May take a few seconds (LLM), so call
+  // lazily on expand rather than for every row up front.
+  explainModel: async (jobId) => {
+    const response = await api.get(`/review/models/${jobId}/explain`, { timeout: 20000 });
+    return response.data;
+  },
+};
+
+// Notifications — derived (no DB table) from training jobs, uploads,
+// batch predictions, clinical review comments, and sign-offs.
+export const notificationsAPI = {
+  get: async (limit = 30) => {
+    const response = await api.get('/notifications', { params: { limit } });
+    return response.data;
+  },
+};
+
 // ML API
 export const mlAPI = {
   /**
@@ -848,8 +967,15 @@ export const mlAPI = {
    * @param {number} limit - Maximum number of models to return
    * @returns {Promise<{models: Array}>}
    */
-  getModels: async (limit = 1000) => {
-    const response = await api.get(`/ml/models/list?limit=${limit}`);
+  getModels: async (limit = 1000, scope = 'mine') => {
+    const response = await api.get('/ml/models/list', { params: { limit, scope } });
+    return response.data;
+  },
+
+  // Cross-researcher continuation: pre-fill the Start Training form from
+  // another researcher's completed job.
+  getForkPrefill: async (jobId) => {
+    const response = await api.get(`/ml/jobs/${jobId}/fork-prefill`);
     return response.data;
   },
 
@@ -927,8 +1053,8 @@ export const mlAPI = {
    * @param {string} statusFilter - Filter by status
    * @returns {Promise<Object>}
    */
-  getTrainingHistory: async (limit = 50, jobType = null, statusFilter = null) => {
-    const params = { limit };
+  getTrainingHistory: async (limit = 50, jobType = null, statusFilter = null, scope = 'mine') => {
+    const params = { limit, scope };
     if (jobType) params.job_type = jobType;
     if (statusFilter) params.status_filter = statusFilter;
     const response = await api.get('/ml/training-history', { params });
@@ -1001,9 +1127,19 @@ export const mlAPI = {
    * @param {string} targetColumn - Label column to predict
    * @returns {Promise<{selected_features: string[], features: Array, n_features_selected: number}>}
    */
-  runLassoSelection: async (importBatchId, alpha = 0.00001, targetColumn = 'labels_disease_classification') => {
+  runLassoSelection: async (importBatchId, alpha = 0.00001, targetColumn = 'labels_disease_classification', options = {}) => {
     const response = await api.post(`/ml/lasso-feature-selection/${importBatchId}`, null, {
-      params: { alpha, target_column: targetColumn }
+      params: {
+        alpha,
+        target_column: targetColumn,
+        use_cv: options.useCv || false,
+        tie_breaking: options.tieBreaking || 'min_cv_loss',
+        compute_correlations: options.computeCorrelations || false,
+        correlation_threshold: options.correlationThreshold ?? 0.80,
+        compute_stability: options.computeStability || false,
+        n_resamples: options.nResamples || 20,
+        analysis_type: options.analysisType || 'auto'
+      }
     });
     return response.data;
   },
@@ -1103,7 +1239,7 @@ export const mlAPI = {
    */
   getTargetDistribution: async (batchId, targetColumn = 'labels_disease_classification') => {
     // Use labeling statistics endpoint to get label distribution
-    const stats = await labelingAPI.getLabelStatistics(null, batchId);
+    const stats = await labelingAPI.getLabelStatistics(null, batchId, targetColumn);
     
     return {
       distribution: stats.label_distribution || {},
@@ -1186,7 +1322,43 @@ export const mlAPI = {
     const response = await api.post('/ml/predict/batch', formData, {
       headers: { 'Content-Type': 'multipart/form-data' },
     });
-    
+
+    return response.data;
+  },
+
+  /**
+   * List previously uploaded data batches available to run predictions against
+   * (as opposed to /flexible/datasets, which lists dataset TYPE schemas, not
+   * individual upload batches - that endpoint has no batch id to predict on).
+   * @returns {Promise<{uploads: array, total: number}>}
+   */
+  listUploadedDataBatches: async (limit = 50) => {
+    const response = await api.get('/flexible/recent-uploads', { params: { limit, include_staging: false, include_saved: true } });
+    return response.data;
+  },
+
+  /**
+   * Batch prediction against a previously uploaded data batch
+   * @param {string} jobId - training job id of the model
+   * @param {string} datasetBatchId - import_batch_id of the uploaded data
+   * @returns {Promise<Object>}
+   */
+  batchPredictByDataset: async (jobId, datasetBatchId, maxRecords = null) => {
+    const response = await api.post('/ml/predict/by-dataset', {
+      job_id: jobId,
+      dataset_batch_id: datasetBatchId,
+      max_records: maxRecords,
+    });
+    return response.data;
+  },
+
+  /**
+   * Batch prediction against the model's OWN held-out test split - no upload needed.
+   * @param {string} jobId - training job id of the model
+   * @returns {Promise<Object>}
+   */
+  predictOnOwnTestSet: async (jobId, maxRecords = 50) => {
+    const response = await api.post(`/ml/models/${jobId}/predict-own-test-set`, null, { params: { max_records: maxRecords } });
     return response.data;
   },
 

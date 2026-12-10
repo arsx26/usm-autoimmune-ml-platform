@@ -29,11 +29,14 @@ import {
   Lock,
   X,
   HelpCircle,
-  Sparkles
+  Sparkles,
+  Loader2
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
 import RuleBasedLabelingWorkflow from '../components/RuleBasedLabelingWorkflow';
-import { mlAPI, flexibleAPI, labelingAPI } from '../services/api';
+import CommentThread from '../components/CommentThread';
+import Toast, { useToast } from '../components/Toast';
+import { mlAPI, flexibleAPI, labelingAPI, pipelineRunAPI } from '../services/api';
 
 // ─── Inflammatory & Immunological Feature Engineering Catalogue ──────────────
 // Each entry encodes the formula, required source columns, disease scope,
@@ -206,6 +209,12 @@ export default function DataPreparationPage() {
   const fromDataCatalog = sessionData?.fromDataCatalog || false;
   const preselectedBatch = sessionData?.preselectedBatch || null;
   const startTab = sessionData?.startTab || null;
+  // Cross-researcher continuation: arrived via the Team page's "View" action
+  // on someone else's batch (as opposed to "Continue from here", which forks
+  // into a new batch under the viewer's own ownership and is fully editable).
+  const isViewOnly = Boolean(sessionData?.readOnly);
+  const viewOnlyOwnerName = sessionData?.ownerName || null;
+  const forkedFrom = sessionData?.forkedFrom || null;
   
   // View mode: 'queue' (shows dataset list) or 'workflow' (shows 6-tab workflow)
   const [viewMode, setViewMode] = useState(fromPreprocessing || fromDataCatalog ? 'workflow' : 'queue');
@@ -236,6 +245,11 @@ export default function DataPreparationPage() {
   const [stratifyEnabled, setStratifyEnabled] = useState(true);
   const [targetDistribution, setTargetDistribution] = useState(null);
   const [availableColumns, setAvailableColumns] = useState([]);
+  // Explicitly tracks whether the user has confirmed the Target tab this
+  // session (or it was restored from a saved PipelineRun) — targetColumn's
+  // own non-null default made the old isTargetComplete check vacuous.
+  const [targetConfigConfirmed, setTargetConfigConfirmed] = useState(false);
+  const { toast, showToast, dismissToast } = useToast();
   
   // Cross-validation configuration — CV runs during training regardless (used for
   // hyperparameter tuning on top of the held-out test split below), so this is always
@@ -294,19 +308,73 @@ export default function DataPreparationPage() {
   });
   
   // Feature Selection state
-  const [availableFeatures, setAvailableFeatures] = useState([]); // All features (clinical + derived)
+  const [availableFeatures, setAvailableFeatures] = useState([]); // All features (clinical + derived), loaded from the real batch
+  const [featuresLoading, setFeaturesLoading] = useState(false);
   const [clinicianSelectedFeatures, setClinicianSelectedFeatures] = useState([]); // Manual selection
   const [correlationThreshold, setCorrelationThreshold] = useState(0.85); // Correlation detection threshold
+  const [correlationResult, setCorrelationResult] = useState(null); // Real response from /detect-correlations
+  const [correlationLoading, setCorrelationLoading] = useState(false);
   const [lassoFeatures, setLassoFeatures] = useState([]); // LASSO-selected features
+  const [lassoResult, setLassoResult] = useState(null); // Full real response from /lasso-feature-selection
+  const [lassoLoading, setLassoLoading] = useState(false);
+  const [lassoUseCv, setLassoUseCv] = useState(false); // false = manual alpha (slider), true = cross-validated search
+  const [lassoTieBreaking, setLassoTieBreaking] = useState('min_cv_loss'); // 'min_cv_loss' | 'one_standard_error'
+  const [lassoComputeStability, setLassoComputeStability] = useState(false);
+  const [lassoNResamples, setLassoNResamples] = useState(20);
+  const [lassoAnalysisType, setLassoAnalysisType] = useState('auto'); // 'auto' | 'classification' | 'regression'
   const [finalFeatures, setFinalFeatures] = useState([]); // Final combined selection
   const [featureSelectionMode, setFeatureSelectionMode] = useState('manual'); // 'manual', 'lasso', 'combined'
   const [lassoAlpha, setLassoAlpha] = useState(0.00001); // LASSO regularization strength (very low for small datasets)
   const [featureImportance, setFeatureImportance] = useState(null); // Feature importance scores
 
-  // Sync targetColumn with labelType (auto-select based on labeling choice)
+  // Backward-nav silent-state-loss fix: changing an earlier tab's input after
+  // later tabs already produced results used to leave those results stale and
+  // silently carried into Summary / the training payload. This clears them
+  // and warns instead.
+  const invalidateDownstreamFrom = (stage) => {
+    const hadDownstreamResults = !!(featureEngineeringResults || finalFeatures.length || lassoResult || correlationResult || validationResults);
+    if (!hadDownstreamResults) return;
+    if (stage === 'target' || stage === 'preprocessing') {
+      setFeatureEngineeringResults(null);
+      setSelectedFeatures([]);
+    }
+    setFinalFeatures([]);
+    setLassoResult(null);
+    setCorrelationResult(null);
+    setValidationResults(null);
+    showToast('warning', `${stage === 'target' ? 'Target column' : 'An earlier preprocessing step'} changed — feature engineering, feature selection, and validation results were cleared. Please re-run them.`);
+  };
+
+  // Sync targetColumn with labelType (auto-select based on labeling choice).
+  // Restore-on-mount sets labelType and targetColumn to the same restored
+  // value together, so only invalidate when labelType is actually diverging
+  // from the current targetColumn — otherwise this effect would immediately
+  // wipe out the feature-engineering/selection/validation results that
+  // restore-on-mount just repopulated.
   useEffect(() => {
+    if (labelType !== targetColumn) invalidateDownstreamFrom('target');
     setTargetColumn(labelType);
   }, [labelType]);
+
+  // Load the batch's real feature columns when the Feature Selection tab is
+  // opened, replacing the old static placeholder list.
+  useEffect(() => {
+    if (activeTab !== 'feature-selection' || !selectedBatch?.id) return;
+    let cancelled = false;
+    setFeaturesLoading(true);
+    mlAPI.getFeatureColumns(selectedBatch.id, targetColumn)
+      .then((res) => {
+        if (cancelled) return;
+        setAvailableFeatures(res.all_features || []);
+      })
+      .catch((err) => {
+        console.error('[Feature Selection] Failed to load feature columns:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setFeaturesLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activeTab, selectedBatch?.id, targetColumn]);
 
   // Fetch batches on component mount
   useEffect(() => {
@@ -691,6 +759,47 @@ export default function DataPreparationPage() {
     }
   }, [selectedBatch, activeTab]);
 
+  // Restore-on-mount (backlog #5): the ML-prep wizard used to reset every
+  // choice to its default on reload, or when another researcher opened this
+  // batch via Team continuation. Pull back whatever was actually persisted.
+  useEffect(() => {
+    if (!selectedBatch?.id) return;
+    let cancelled = false;
+    pipelineRunAPI.get(selectedBatch.id)
+      .then((run) => {
+        if (cancelled) return;
+        if (run.target_config) {
+          if (run.target_config.target_column) {
+            setTargetColumn(run.target_config.target_column);
+            setLabelType(run.target_config.target_column);
+          }
+          if (typeof run.target_config.train_test_split === 'number') setTrainTestSplit(run.target_config.train_test_split);
+          if (typeof run.target_config.stratify_enabled === 'boolean') setStratifyEnabled(run.target_config.stratify_enabled);
+          setTargetConfigConfirmed(true);
+        }
+        if (run.feature_engineering_summary) {
+          if (run.feature_engineering_summary.engineering_config) setFeatureEngineeringConfig((prev) => ({ ...prev, ...run.feature_engineering_summary.engineering_config }));
+          if (run.feature_engineering_summary.new_features) {
+            setSelectedFeatures(run.feature_engineering_summary.new_features);
+            setFeatureEngineeringResults(run.feature_engineering_summary);
+          }
+        }
+        if (run.feature_selection_summary?.final_features) {
+          setFinalFeatures(run.feature_selection_summary.final_features);
+        }
+        if (run.validation_summary) {
+          setValidationResults(run.validation_summary);
+        }
+      })
+      .catch((err) => {
+        // 404 just means no PipelineRun row yet (brand-new batch) — not an error
+        if (err?.response?.status !== 404) {
+          console.error('[DataPreparation] Failed to restore saved ML-prep config:', err);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [selectedBatch?.id]);
+
   const statusConfig = {
     ready: { bg: 'bg-green-dim', text: 'text-green', border: 'border-green/20', label: 'Ready for Training' },
     in_progress: { bg: 'bg-amber-dim', text: 'text-amber', border: 'border-amber/20', label: 'In Progress' },
@@ -706,17 +815,20 @@ export default function DataPreparationPage() {
       ? (((selectedBatch.labeledRecords || 0) / selectedBatch.totalRecords) * 100).toFixed(1)
       : 0);
   
-  const isReadyForTraining = selectedBatch && 
-    validationResults && 
-    validationResults.errors === 0 && 
+  const isReadyForTraining = selectedBatch &&
+    validationResults &&
+    validationResults.errors === 0 &&
     parseFloat(labelingProgress) >= 80 &&
-    targetColumn &&
-    featureEngineeringResults !== null;
+    targetColumn;
+    // Feature Engineering is explicitly optional (its own tab offers "Skip to
+    // Feature Selection"), so a null featureEngineeringResults must not block
+    // training readiness - requiring it here made "Ready for Training" permanently
+    // unreachable for anyone who used that documented skip path.
   
   // Check tab completion status
   const isUploadComplete = selectedBatch !== null;
   const isLabelingComplete = labelingStats && labelingStats.labeling_progress >= 80;
-  const isTargetComplete = targetColumn !== null; // Removed targetDistribution requirement
+  const isTargetComplete = targetConfigConfirmed; // targetColumn's own non-null default made this vacuous before
   // 'complete' is set by Quick Start; running the 4 steps manually instead
   // never sets it, so also treat having all 4 individual reports as done.
   const allPreprocessingStepsManuallyDone = !!(filtrationReport && imputationReport && winsorizeReport && standardizationReport);
@@ -944,8 +1056,9 @@ export default function DataPreparationPage() {
 
   return (
     <DashboardLayout>
+      <Toast toast={toast} onDismiss={dismissToast} />
       <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.75 }}>
-        
+
         {/* QUEUE VIEW: Show dataset list with ML prep status */}
         {viewMode === 'queue' && (
           <>
@@ -1352,6 +1465,13 @@ export default function DataPreparationPage() {
               )}
             </div>
 
+            {forkedFrom && (
+              <div className="flex items-center gap-2 px-4 py-2.5 mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
+                Forked from {forkedFrom.ownerName || 'another researcher'}'s batch "{forkedFrom.datasetLabel || 'Dataset'}"
+                {forkedFrom.createdAt ? `, uploaded ${new Date(forkedFrom.createdAt).toLocaleDateString()}` : ''}.
+              </div>
+            )}
+
             {/* Tabs */}
             <div className="flex items-center gap-2 border-b border-white/40">
               <button
@@ -1636,6 +1756,7 @@ export default function DataPreparationPage() {
               <RuleBasedLabelingWorkflow
                 batchId={selectedBatch.id}
                 targetColumn={labelType}
+                readOnly={isViewOnly}
                 onComplete={async (actualTargetColumn) => {
                   // Update labelType to match what was actually labeled
                   console.log('[DataPreparation] Labeling complete. Target column used:', actualTargetColumn);
@@ -1675,6 +1796,7 @@ export default function DataPreparationPage() {
                   </button>
                 </div>
               )}
+              <CommentThread artifactType="labeling_ruleset" artifactId={selectedBatch.id} label="Labeling Rules" />
               </div>
             )}
 
@@ -2004,17 +2126,33 @@ export default function DataPreparationPage() {
                     </div>
                   </div>
 
-                  {/* Confirm and Proceed */}
-                  {targetDistribution && Object.keys(targetDistribution).length > 0 && (
+                  {/* Confirm and Proceed - always available once a target column is set.
+                      Showing this only when the (purely informational) distribution
+                      preview succeeds would block researchers from proceeding whenever
+                      that preview call fails or returns empty, even though the actual
+                      labeled data is fine. */}
+                  {targetColumn && (
                     <div className="mt-6 flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
                       <div className="flex items-center gap-2">
                         <CheckCircle className="w-5 h-5 text-green-600" />
                         <span className="text-sm font-semibold text-green-900">
-                          {((1 - trainTestSplit) * 100).toFixed(0)}/{(trainTestSplit * 100).toFixed(0)} split + {cvFolds}-fold CV configured!
+                          {targetDistribution && Object.keys(targetDistribution).length > 0
+                            ? `${((1 - trainTestSplit) * 100).toFixed(0)}/${(trainTestSplit * 100).toFixed(0)} split + ${cvFolds}-fold CV configured!`
+                            : `Target column "${targetColumn}" confirmed — proceed when ready`}
                         </span>
                       </div>
                       <button
-                        onClick={() => setActiveTab('preprocessing')}
+                        onClick={() => {
+                          setTargetConfigConfirmed(true);
+                          if (selectedBatch?.id) {
+                            pipelineRunAPI.setTargetConfig(selectedBatch.id, {
+                              target_column: targetColumn,
+                              train_test_split: trainTestSplit,
+                              stratify_enabled: stratifyEnabled,
+                            }).catch((err) => console.error('[DataPreparation] Failed to save target config:', err));
+                          }
+                          setActiveTab('preprocessing');
+                        }}
                         className="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
                       >
                         Next: Preprocessing →
@@ -2060,6 +2198,7 @@ export default function DataPreparationPage() {
                       <button
                         onClick={async () => {
                           if (!selectedBatch?.id) return;
+                          invalidateDownstreamFrom('preprocessing');
                           setPreprocessingInProgress(true);
                           try {
                             const data = await mlAPI.runCompletePipeline(selectedBatch.id, {
@@ -2071,10 +2210,10 @@ export default function DataPreparationPage() {
                             });
                             setPreprocessingResults(data.pipeline_report);
                             setPreprocessingStep('complete');
-                            alert(`Preprocessing complete! ${data.pipeline_report.columns_removed} columns removed, ${data.pipeline_report.final_rows} rows preserved.`);
+                            showToast('success', `Preprocessing complete! ${data.pipeline_report.columns_removed} columns removed, ${data.pipeline_report.final_rows} rows preserved.`);
                           } catch (error) {
                             console.error('Pipeline failed:', error);
-                            alert('Preprocessing pipeline failed. See console for details.');
+                            showToast('warning', 'Preprocessing pipeline failed. See console for details.');
                           } finally {
                             setPreprocessingInProgress(false);
                           }
@@ -2159,15 +2298,16 @@ export default function DataPreparationPage() {
                       <button
                         onClick={async () => {
                           if (!selectedBatch?.id) return;
+                          invalidateDownstreamFrom('preprocessing');
                           setPreprocessingInProgress(true);
                           try {
                             const data = await mlAPI.filterVariables(selectedBatch.id, filtrationThreshold);
                             setFiltrationReport(data.filtration_report);
                             setPreprocessingStep('filtration');
-                            alert(`Filtration complete! ${data.filtration_report.removed_columns?.length || 0} columns removed.`);
+                            showToast('success', `Filtration complete! ${data.filtration_report.removed_columns?.length || 0} columns removed.`);
                           } catch (error) {
                             console.error('Filtration failed:', error);
-                            alert('Variable filtration failed. See console for details.');
+                            showToast('warning', 'Variable filtration failed. See console for details.');
                           } finally {
                             setPreprocessingInProgress(false);
                           }
@@ -2211,15 +2351,16 @@ export default function DataPreparationPage() {
                       <button
                         onClick={async () => {
                           if (!selectedBatch?.id) return;
+                          invalidateDownstreamFrom('preprocessing');
                           setPreprocessingInProgress(true);
                           try {
                             const data = await mlAPI.imputeMissingValues(selectedBatch.id, { default: imputationStrategy });
                             setImputationReport(data.report);
                             setPreprocessingStep('imputation');
-                            alert(`Imputation complete! Missing values filled using ${imputationStrategy}.`);
+                            showToast('success', `Imputation complete! Missing values filled using ${imputationStrategy}.`);
                           } catch (error) {
                             console.error('Imputation failed:', error);
-                            alert('Imputation failed. See console for details.');
+                            showToast('warning', 'Imputation failed. See console for details.');
                           } finally {
                             setPreprocessingInProgress(false);
                           }
@@ -2283,15 +2424,16 @@ export default function DataPreparationPage() {
                       <button
                         onClick={async () => {
                           if (!selectedBatch?.id) return;
+                          invalidateDownstreamFrom('preprocessing');
                           setPreprocessingInProgress(true);
                           try {
                             const data = await mlAPI.winsorizeData(selectedBatch.id, winsorLower, winsorUpper);
                             setWinsorizeReport(data.winsorization_report);
                             setPreprocessingStep('winsorization');
-                            alert(`Winsorization complete! Outliers capped at ${(winsorLower * 100).toFixed(1)}% and ${(winsorUpper * 100).toFixed(1)}%.`);
+                            showToast('success', `Winsorization complete! Outliers capped at ${(winsorLower * 100).toFixed(1)}% and ${(winsorUpper * 100).toFixed(1)}%.`);
                           } catch (error) {
                             console.error('Winsorization failed:', error);
-                            alert('Winsorization failed. See console for details.');
+                            showToast('warning', 'Winsorization failed. See console for details.');
                           } finally {
                             setPreprocessingInProgress(false);
                           }
@@ -2335,15 +2477,16 @@ export default function DataPreparationPage() {
                       <button
                         onClick={async () => {
                           if (!selectedBatch?.id) return;
+                          invalidateDownstreamFrom('preprocessing');
                           setPreprocessingInProgress(true);
                           try {
                             const data = await mlAPI.normalizeData(selectedBatch.id, standardizationMethod);
                             setStandardizationReport(data.report);
                             setPreprocessingStep('standardization');
-                            alert(`Standardization complete! Features normalized using ${standardizationMethod}.`);
+                            showToast('success', `Standardization complete! Features normalized using ${standardizationMethod}.`);
                           } catch (error) {
                             console.error('Standardization failed:', error);
-                            alert('Standardization failed. See console for details.');
+                            showToast('warning', 'Standardization failed. See console for details.');
                           } finally {
                             setPreprocessingInProgress(false);
                           }
@@ -2826,18 +2969,25 @@ export default function DataPreparationPage() {
                         <div>
                           <h4 className="font-semibold text-sm text-black-text mb-3">Engineered Features</h4>
                           <div className="space-y-2">
-                            {featureEngineeringResults.new_features.map((feature, i) => (
-                              <div key={i} className="flex items-start gap-3 p-3 bg-white rounded-lg border border-gray-200">
-                                <CheckCircle className="w-5 h-5 text-green-600 mt-0.5 flex-shrink-0" />
-                                <div className="flex-1">
-                                  <div className="font-medium text-sm text-gray-900">{feature.name}</div>
-                                  <div className="text-xs text-gray-600 mt-0.5">{feature.description}</div>
-                                  <div className="text-xs text-purple-600 mt-1">
-                                    {feature.type.toUpperCase()} • Sources: {feature.source_columns.join(', ')}
+                            {featureEngineeringResults.new_features.map((feature) => {
+                              // Restored from a prior session (backlog #5) stores only the
+                              // feature name, not the full object a fresh run returns.
+                              const isDetailed = feature && typeof feature === 'object';
+                              return (
+                                <div key={isDetailed ? feature.name : feature} className="flex items-start gap-3 p-3 bg-white rounded-lg border border-gray-200">
+                                  <CheckCircle className="w-5 h-5 text-green-600 mt-0.5 flex-shrink-0" />
+                                  <div className="flex-1">
+                                    <div className="font-medium text-sm text-gray-900">{isDetailed ? feature.name : feature}</div>
+                                    {isDetailed && <div className="text-xs text-gray-600 mt-0.5">{feature.description}</div>}
+                                    {isDetailed && (
+                                      <div className="text-xs text-purple-600 mt-1">
+                                        {feature.type?.toUpperCase()} • Sources: {feature.source_columns?.join(', ')}
+                                      </div>
+                                    )}
                                   </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -3022,13 +3172,55 @@ export default function DataPreparationPage() {
 
                     <button
                       onClick={async () => {
-                        // Placeholder for correlation detection
-                        alert('Correlation analysis will identify redundant features. Implementation pending backend endpoint.');
+                        setCorrelationLoading(true);
+                        setCorrelationResult(null);
+                        try {
+                          const result = await mlAPI.detectCorrelatedFeatures(selectedBatch.id, correlationThreshold, targetColumn);
+                          setCorrelationResult(result);
+                        } catch (err) {
+                          console.error('[Correlation Detection] Failed:', err);
+                          setCorrelationResult({ error: err.response?.data?.detail || err.message || 'Correlation detection failed' });
+                        } finally {
+                          setCorrelationLoading(false);
+                        }
                       }}
-                      className="w-full px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-all text-sm font-medium"
+                      disabled={correlationLoading}
+                      className="w-full px-4 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:bg-gray-300 transition-all text-sm font-medium flex items-center justify-center gap-2"
                     >
+                      {correlationLoading && <Loader2 className="w-4 h-4 animate-spin" />}
                       Detect Correlated Features
                     </button>
+
+                    {correlationResult?.error && (
+                      <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+                        {correlationResult.error}
+                      </div>
+                    )}
+
+                    {correlationResult && !correlationResult.error && (
+                      <div className="mt-2">
+                        {correlationResult.correlated_pairs.length === 0 ? (
+                          <p className="text-sm text-gray-600">No feature pairs found above |r| ≥ {correlationThreshold} (checked {correlationResult.n_features_checked ?? correlationResult.n_numeric_features} features{correlationResult.encoded_categoricals?.length > 0 ? `, incl. one-hot encoded ${correlationResult.encoded_categoricals.join(', ')}` : ''}).</p>
+                        ) : (
+                          <>
+                            <p className="text-xs text-gray-600 mb-2">
+                              {correlationResult.correlated_pairs.length} correlated pair(s) found among {correlationResult.n_features_checked ?? correlationResult.n_numeric_features} features{correlationResult.encoded_categoricals?.length > 0 ? ` (incl. one-hot encoded ${correlationResult.encoded_categoricals.join(', ')})` : ''} — {correlationResult.features_to_remove.length} feature(s) recommended for removal.
+                            </p>
+                            <div className="max-h-56 overflow-y-auto space-y-1.5">
+                              {correlationResult.correlated_pairs.map((pair, idx) => (
+                                <div key={idx} className="flex items-center justify-between p-2 bg-amber-50 border border-amber-200 rounded text-xs">
+                                  <span className="text-gray-800">{pair.feature_a} ↔ {pair.feature_b}</span>
+                                  <span className="flex items-center gap-2">
+                                    <span className="font-semibold text-amber-700">r={pair.correlation}{pair.spearman != null ? ` (ρ=${pair.spearman})` : ''}</span>
+                                    <span className="text-gray-500">remove: {pair.recommended_remove}</span>
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -3049,40 +3241,44 @@ export default function DataPreparationPage() {
                       </p>
                     </div>
 
-                    <div className="space-y-3 max-h-96 overflow-y-auto">
-                      {/* Placeholder feature list - will be populated from actual data */}
-                      {['lab_results.C3', 'lab_results.C4', 'lab_results.SLEDAI', 'lab_results.CRP', 'lab_results.ESR', 
-                        'demographics.Age', 'demographics.Gender', 'clinical.Disease_Duration',
-                        'derived.CRP_ESR_ratio', 'derived.Inflammation_Index'].map((feature) => (
-                        <label key={feature} className="flex items-start gap-3 p-3 hover:bg-gray-50 rounded-lg cursor-pointer transition-colors">
-                          <input
-                            type="checkbox"
-                            checked={clinicianSelectedFeatures.includes(feature)}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setClinicianSelectedFeatures([...clinicianSelectedFeatures, feature]);
-                              } else {
-                                setClinicianSelectedFeatures(clinicianSelectedFeatures.filter(f => f !== feature));
-                              }
-                            }}
-                            className="w-4 h-4 text-purple-primary rounded mt-0.5"
-                          />
-                          <div className="flex-1">
-                            <span className="text-sm text-gray-900 font-medium">{feature.split('.')[1] || feature}</span>
-                            <p className="text-xs text-gray-600 mt-0.5">Category: {feature.split('.')[0]}</p>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
+                    {featuresLoading ? (
+                      <div className="flex items-center gap-2 text-sm text-gray-500 py-6 justify-center">
+                        <Loader2 className="w-4 h-4 animate-spin" /> Loading real feature columns...
+                      </div>
+                    ) : availableFeatures.length === 0 ? (
+                      <p className="text-sm text-gray-500 py-6 text-center">No feature columns found for this dataset yet.</p>
+                    ) : (
+                      <div className="space-y-3 max-h-96 overflow-y-auto">
+                        {availableFeatures.map((feature) => {
+                          const [category, ...rest] = feature.split('_');
+                          const label = rest.length > 0 ? rest.join('_') : feature;
+                          return (
+                            <label key={feature} className="flex items-start gap-3 p-3 hover:bg-gray-50 rounded-lg cursor-pointer transition-colors">
+                              <input
+                                type="checkbox"
+                                checked={clinicianSelectedFeatures.includes(feature)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setClinicianSelectedFeatures([...clinicianSelectedFeatures, feature]);
+                                  } else {
+                                    setClinicianSelectedFeatures(clinicianSelectedFeatures.filter(f => f !== feature));
+                                  }
+                                }}
+                                className="w-4 h-4 text-purple-primary rounded mt-0.5"
+                              />
+                              <div className="flex-1">
+                                <span className="text-sm text-gray-900 font-medium">{label}</span>
+                                <p className="text-xs text-gray-600 mt-0.5">Category: {category}</p>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
 
                     <div className="mt-4 flex gap-2">
                       <button
-                        onClick={() => {
-                          const allFeatures = ['lab_results.C3', 'lab_results.C4', 'lab_results.SLEDAI', 'lab_results.CRP', 'lab_results.ESR', 
-                            'demographics.Age', 'demographics.Gender', 'clinical.Disease_Duration',
-                            'derived.CRP_ESR_ratio', 'derived.Inflammation_Index'];
-                          setClinicianSelectedFeatures(allFeatures);
-                        }}
+                        onClick={() => setClinicianSelectedFeatures(availableFeatures)}
                         className="flex-1 px-4 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700 transition-all text-sm font-medium"
                       >
                         Select All
@@ -3117,53 +3313,248 @@ export default function DataPreparationPage() {
                     </div>
 
                     <div className="space-y-4 mb-4">
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Regularization Strength (Alpha): {lassoAlpha.toFixed(5)}
+                      <div className="flex items-center gap-4">
+                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                          <input
+                            type="checkbox"
+                            checked={lassoUseCv}
+                            onChange={(e) => setLassoUseCv(e.target.checked)}
+                            className="w-4 h-4 text-green-600 rounded"
+                          />
+                          Use cross-validated alpha (recommended)
                         </label>
-                        <input
-                          type="range"
-                          min="0.00001"
-                          max="0.01"
-                          step="0.00001"
-                          value={lassoAlpha}
-                          onChange={(e) => setLassoAlpha(parseFloat(e.target.value))}
-                          className="w-full"
-                        />
-                        <div className="flex justify-between text-xs text-gray-600 mt-1">
-                          <span>0.00001 (more features)</span>
-                          <span>0.01 (fewer features)</span>
+                      </div>
+
+                      {!lassoUseCv ? (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-2">
+                            Regularization Strength (Alpha): {lassoAlpha.toFixed(5)}
+                          </label>
+                          <input
+                            type="range"
+                            min="0.00001"
+                            max="0.01"
+                            step="0.00001"
+                            value={lassoAlpha}
+                            onChange={(e) => setLassoAlpha(parseFloat(e.target.value))}
+                            className="w-full"
+                          />
+                          <div className="flex justify-between text-xs text-gray-600 mt-1">
+                            <span>0.00001 (more features)</span>
+                            <span>0.01 (fewer features)</span>
+                          </div>
+                          <p className="text-xs text-gray-600 mt-2">
+                            For small datasets (~100 samples), use very low alpha (0.00001-0.0001) to keep more features. Higher alpha = stronger regularization = fewer features.
+                          </p>
                         </div>
+                      ) : (
+                        <div>
+                          <label className="block text-sm font-medium text-gray-700 mb-2">Tie-breaking rule</label>
+                          <select
+                            value={lassoTieBreaking}
+                            onChange={(e) => setLassoTieBreaking(e.target.value)}
+                            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                          >
+                            <option value="min_cv_loss">Minimum CV loss (best average score)</option>
+                            <option value="one_standard_error">One-standard-error rule (more parsimonious)</option>
+                          </select>
+                          <p className="text-xs text-gray-600 mt-2">
+                            Alpha/C is searched over a log-spaced grid with stratified cross-validation; this rule decides which candidate to use.
+                          </p>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-2">Analysis type</label>
+                        <select
+                          value={lassoAnalysisType}
+                          onChange={(e) => setLassoAnalysisType(e.target.value)}
+                          className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                        >
+                          <option value="auto">Auto-detect (recommended)</option>
+                          <option value="classification">Force classification</option>
+                        </select>
                         <p className="text-xs text-gray-600 mt-2">
-                          For small datasets (~100 samples), use very low alpha (0.00001-0.0001) to keep more features. Higher alpha = stronger regularization = fewer features.
+                          By default, the target's distinct-value count decides classification vs. regression. Override to "Force
+                          classification" only if a continuous score (e.g. measured in a few whole-number units) is being
+                          auto-detected as regression. This tool always evaluates classification targets, so a regression override
+                          isn't offered here.
                         </p>
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+                          <input
+                            type="checkbox"
+                            checked={lassoComputeStability}
+                            onChange={(e) => setLassoComputeStability(e.target.checked)}
+                            className="w-4 h-4 text-green-600 rounded"
+                          />
+                          Check selection stability
+                        </label>
+                        {lassoComputeStability && (
+                          <input
+                            type="number"
+                            min={10}
+                            max={100}
+                            value={lassoNResamples}
+                            onChange={(e) => setLassoNResamples(Math.max(10, Math.min(100, parseInt(e.target.value) || 20)))}
+                            className="w-20 px-2 py-1 border border-gray-300 rounded text-sm"
+                          />
+                        )}
+                        {lassoComputeStability && <span className="text-xs text-gray-500">resamples</span>}
                       </div>
 
                       <button
                         onClick={async () => {
-                          // Placeholder for LASSO execution
-                          alert(`Running LASSO with alpha=${lassoAlpha}... Implementation pending backend endpoint.`);
-                          // Simulate LASSO result
-                          setLassoFeatures(['lab_results.SLEDAI', 'lab_results.C3', 'lab_results.CRP', 'demographics.Age', 'derived.CRP_ESR_ratio']);
+                          setLassoLoading(true);
+                          setLassoResult(null);
+                          try {
+                            const result = await mlAPI.runLassoSelection(selectedBatch.id, lassoAlpha, targetColumn, {
+                              useCv: lassoUseCv,
+                              tieBreaking: lassoTieBreaking,
+                              computeCorrelations: false,
+                              computeStability: lassoComputeStability,
+                              nResamples: lassoNResamples,
+                              analysisType: lassoAnalysisType
+                            });
+                            setLassoResult(result);
+                            setLassoFeatures(result.selected_features || []);
+                          } catch (err) {
+                            console.error('[LASSO] Failed:', err);
+                            setLassoResult({ error: err.response?.data?.detail || err.message || 'LASSO feature selection failed' });
+                          } finally {
+                            setLassoLoading(false);
+                          }
                         }}
-                        className="w-full px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
+                        disabled={lassoLoading}
+                        className="w-full px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 disabled:bg-gray-300 transition-all text-sm font-medium flex items-center justify-center gap-2"
                       >
+                        {lassoLoading && <Loader2 className="w-4 h-4 animate-spin" />}
                         Run LASSO Feature Selection
                       </button>
                     </div>
 
+                    {lassoResult?.error && (
+                      <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
+                        {lassoResult.error}
+                      </div>
+                    )}
+
+                    {lassoResult && !lassoResult.error && lassoResult.warnings?.length > 0 && (
+                      <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-1">
+                        {lassoResult.warnings.map((w, idx) => (
+                          <p key={idx} className="text-xs text-amber-800 flex items-start gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" /> {w}
+                          </p>
+                        ))}
+                      </div>
+                    )}
+
                     {/* LASSO Results */}
-                    {lassoFeatures.length > 0 && (
+                    {lassoResult && !lassoResult.error && (
                       <div className="mt-4">
-                        <h4 className="text-sm font-semibold text-gray-900 mb-3">Selected Features:</h4>
-                        <div className="space-y-2">
-                          {lassoFeatures.map((feature, idx) => (
-                            <div key={feature} className="flex items-center justify-between p-2 bg-green-50 rounded">
-                              <span className="text-sm text-gray-900">{feature}</span>
-                              <span className="text-xs text-green-600 font-semibold">Rank #{idx + 1}</span>
+                        <div className="flex items-center justify-between mb-3">
+                          <h4 className="text-sm font-semibold text-gray-900">Selected Features ({lassoResult.n_features_selected}/{lassoResult.n_features_input}):</h4>
+                          <span className="text-xs text-gray-500">
+                            {lassoResult.mode === 'manual' ? `manual alpha=${lassoResult.alpha_used}` : `CV (${lassoResult.tie_breaking}), alpha=${Number(lassoResult.alpha_used).toFixed(6)}`}
+                            {' · '}{lassoResult.analysis_type === 'auto' ? `auto-detected ${lassoResult.is_classification ? 'classification' : 'regression'}` : `forced: ${lassoResult.analysis_type}`}
+                          </span>
+                        </div>
+                        {lassoResult.n_source_columns != null && (
+                          <div className="mb-3 p-2.5 bg-blue-50 border border-blue-200 rounded-lg text-xs text-blue-800">
+                            <span className="font-semibold">{lassoResult.n_source_columns}</span> source column{lassoResult.n_source_columns === 1 ? '' : 's'} → <span className="font-semibold">{lassoResult.n_features_input}</span> model feature{lassoResult.n_features_input === 1 ? '' : 's'}
+                            {lassoResult.encoded_categoricals?.length > 0 && (
+                              <> · one-hot encoded {lassoResult.encoded_categoricals.length} categorical column{lassoResult.encoded_categoricals.length === 1 ? '' : 's'}: <span className="font-medium">{lassoResult.encoded_categoricals.join(', ')}</span></>
+                            )}
+                          </div>
+                        )}
+                        <div className="space-y-2 max-h-80 overflow-y-auto">
+                          {lassoResult.features.filter(f => f.selected).map((f, idx) => (
+                            <div key={f.feature} className="flex items-center justify-between p-2 bg-green-50 rounded text-sm">
+                              <span className="text-gray-900">{f.feature}</span>
+                              <span className="flex items-center gap-2">
+                                {lassoResult.stability && lassoResult.stability[f.feature] != null && (
+                                  <span className="text-xs text-blue-600" title="Selection stability across resamples">
+                                    stable {Math.round(lassoResult.stability[f.feature] * 100)}%
+                                  </span>
+                                )}
+                                <span className="text-xs text-green-600 font-semibold">|coef|={f.mean_abs_coef} · Rank #{idx + 1}</span>
+                              </span>
                             </div>
                           ))}
                         </div>
+
+                        {lassoResult.coefficients_by_variable && Object.keys(lassoResult.coefficients_by_variable).length > 0 && (
+                          <div className="mt-4">
+                            <h4 className="text-sm font-semibold text-gray-900 mb-2">
+                              By variable <span className="font-normal text-gray-500">(one-hot columns grouped to their source)</span>:
+                            </h4>
+                            <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                              {Object.entries(lassoResult.coefficients_by_variable)
+                                .sort((a, b) => (b[1].max_abs_value || 0) - (a[1].max_abs_value || 0))
+                                .map(([variable, info]) => (
+                                  <div key={variable} className={`flex items-center justify-between p-2 rounded text-sm ${info.selected ? 'bg-green-50' : 'bg-gray-50'}`}>
+                                    <span className="text-gray-900 flex items-center gap-2">
+                                      {info.selected
+                                        ? <CheckCircle className="w-3.5 h-3.5 text-green-600 flex-shrink-0" />
+                                        : <span className="w-3.5 h-3.5 inline-block flex-shrink-0" />}
+                                      {variable}
+                                      {info.encoded_columns?.length > 1 && (
+                                        <span className="text-xs text-gray-500">({info.encoded_columns.length} levels)</span>
+                                      )}
+                                    </span>
+                                    <span className={`text-xs font-semibold ${info.selected ? 'text-green-600' : 'text-gray-400'}`}>
+                                      {info.selected ? 'selected' : 'removed'} · max|coef|={Number(info.max_abs_value).toFixed(4)}
+                                    </span>
+                                  </div>
+                                ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {lassoResult.removed_features?.length > 0 && (
+                          <div className="mt-4">
+                            <h4 className="text-sm font-semibold text-gray-700 mb-2">Removed by LASSO ({lassoResult.removed_features.length}):</h4>
+                            <div className="flex flex-wrap gap-1.5">
+                              {lassoResult.removed_features.map((rf) => (
+                                <span key={rf} className="px-2 py-0.5 bg-gray-100 border border-gray-200 rounded text-xs text-gray-600">{rf}</span>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        <button
+                          onClick={() => {
+                            const blob = new Blob([JSON.stringify({
+                              import_batch_id: lassoResult.import_batch_id,
+                              target_column: lassoResult.target_column,
+                              mode: lassoResult.mode,
+                              tie_breaking: lassoResult.tie_breaking,
+                              alpha_used: lassoResult.alpha_used,
+                              C_value: lassoResult.C_value,
+                              selected_features: lassoResult.selected_features,
+                              removed_features: lassoResult.removed_features,
+                              features: lassoResult.features,
+                              coefficients_by_variable: lassoResult.coefficients_by_variable,
+                              encoded_categoricals: lassoResult.encoded_categoricals,
+                              skipped_categoricals: lassoResult.skipped_categoricals,
+                              n_source_columns: lassoResult.n_source_columns,
+                              stability: lassoResult.stability,
+                              warnings: lassoResult.warnings,
+                              reproducibility: lassoResult.reproducibility
+                            }, null, 2)], { type: 'application/json' });
+                            const url = URL.createObjectURL(blob);
+                            const a = document.createElement('a');
+                            a.href = url;
+                            a.download = `lasso-feature-selection-${selectedBatch.id}.json`;
+                            a.click();
+                            URL.revokeObjectURL(url);
+                          }}
+                          className="mt-3 w-full px-3 py-2 rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50 transition-all text-xs font-medium"
+                        >
+                          Download reproducibility report (JSON)
+                        </button>
                       </div>
                     )}
                   </div>
@@ -3175,18 +3566,34 @@ export default function DataPreparationPage() {
 
                   <div className="mb-4">
                     <button
+                      disabled={isViewOnly}
                       onClick={() => {
+                        let confirmed;
                         if (featureSelectionMode === 'manual') {
-                          setFinalFeatures(clinicianSelectedFeatures);
+                          confirmed = clinicianSelectedFeatures;
                         } else if (featureSelectionMode === 'lasso') {
-                          setFinalFeatures(lassoFeatures);
+                          confirmed = lassoFeatures;
                         } else {
-                          // Combined: intersection of both
-                          const combined = clinicianSelectedFeatures.filter(f => lassoFeatures.includes(f));
-                          setFinalFeatures(combined);
+                          // Combined: keep a manually-picked column when LASSO also
+                          // selected it — matching either the raw feature name or,
+                          // for a categorical, its grouped source variable (any of
+                          // its one-hot levels selected). Without the grouped match a
+                          // categorical like demographics_sex could never survive,
+                          // since LASSO reports it as demographics_sex_M.
+                          const lassoSelected = new Set(lassoFeatures);
+                          const byVar = lassoResult?.coefficients_by_variable || {};
+                          Object.entries(byVar).forEach(([v, info]) => { if (info.selected) lassoSelected.add(v); });
+                          confirmed = clinicianSelectedFeatures.filter(f => lassoSelected.has(f));
+                        }
+                        setFinalFeatures(confirmed);
+                        if (selectedBatch?.id) {
+                          pipelineRunAPI.confirmFeatureSelection(selectedBatch.id, {
+                            final_features: confirmed,
+                            mode: featureSelectionMode,
+                          }).catch((err) => console.error('[DataPreparation] Failed to save feature selection:', err));
                         }
                       }}
-                      className="w-full px-4 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700 transition-all text-sm font-medium"
+                      className="w-full px-4 py-2 rounded-lg bg-purple-600 text-white hover:bg-purple-700 transition-all text-sm font-medium disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       {featureSelectionMode === 'combined' ? 'Combine Selections (Intersection)' : 'Confirm Feature Selection'}
                     </button>
@@ -3233,6 +3640,8 @@ export default function DataPreparationPage() {
                     </div>
                   )}
                 </div>
+
+                <CommentThread artifactType="preprocessing_run" artifactId={selectedBatch.id} label="Preprocessing & Feature Selection" />
               </div>
             )}
 
@@ -3449,7 +3858,7 @@ export default function DataPreparationPage() {
                   </div>
                   
                   <div className="grid grid-cols-2 gap-4">
-                    <div className="bg-white/80 rounded-xl p-4">
+                    <button onClick={() => setActiveTab('upload')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isUploadComplete ? 'bg-green-600' : 'bg-gray-300'
@@ -3461,9 +3870,9 @@ export default function DataPreparationPage() {
                           <div className="text-xs text-gray-muted">{selectedBatch.name}</div>
                         </div>
                       </div>
-                    </div>
-                    
-                    <div className="bg-white/80 rounded-xl p-4">
+                    </button>
+
+                    <button onClick={() => setActiveTab('labeling')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isLabelingComplete ? 'bg-green-600' : 'bg-gray-300'
@@ -3472,12 +3881,12 @@ export default function DataPreparationPage() {
                         </div>
                         <div className="flex-1">
                           <div className="font-semibold text-sm text-black-text mb-1">Labeling Progress</div>
-                          <div className="text-xs text-gray-muted">{labelingProgress}% complete ({selectedBatch.labeledRecords ?? 0}/{selectedBatch.totalRecords ?? 0} records)</div>
+                          <div className="text-xs text-gray-muted">{labelingProgress}% complete ({labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0}/{labelingStats?.total_records ?? selectedBatch.totalRecords ?? 0} records)</div>
                         </div>
                       </div>
-                    </div>
-                    
-                    <div className="bg-white/80 rounded-xl p-4">
+                    </button>
+
+                    <button onClick={() => setActiveTab('target')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isTargetComplete ? 'bg-green-600' : 'bg-gray-300'
@@ -3486,51 +3895,80 @@ export default function DataPreparationPage() {
                         </div>
                         <div className="flex-1">
                           <div className="font-semibold text-sm text-black-text mb-1">Target Variable</div>
-                          <div className="text-xs text-gray-muted">{targetColumn || 'Not set'}</div>
+                          <div className="text-xs text-gray-muted">{isTargetComplete ? (targetColumn || 'Not set') : 'Not confirmed yet'}</div>
                           <div className="text-xs text-gray-muted mt-1">Split: {((1-trainTestSplit)*100).toFixed(0)}% train / {(trainTestSplit*100).toFixed(0)}% test {stratifyEnabled && '(stratified)'}</div>
                         </div>
                       </div>
-                    </div>
-                    
-                    <div className="bg-white/80 rounded-xl p-4">
+                    </button>
+
+                    <button onClick={() => setActiveTab('preprocessing')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
+                      <div className="flex items-start gap-3">
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                          isPreprocessingComplete ? 'bg-green-600' : 'bg-gray-300'
+                        }`}>
+                          {isPreprocessingComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">4</span>}
+                        </div>
+                        <div className="flex-1">
+                          <div className="font-semibold text-sm text-black-text mb-1">Preprocessing</div>
+                          <div className="text-xs text-gray-muted">
+                            {[filtrationReport && 'Filtration', imputationReport && 'Imputation', winsorizeReport && 'Winsorization', standardizationReport && 'Standardization'].filter(Boolean).join(', ') || 'Not run yet'}
+                          </div>
+                        </div>
+                      </div>
+                    </button>
+
+                    <button onClick={() => setActiveTab('features')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isFeaturesComplete ? 'bg-green-600' : 'bg-gray-300'
                         }`}>
-                          {isFeaturesComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">4</span>}
+                          {isFeaturesComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">5</span>}
                         </div>
                         <div className="flex-1">
                           <div className="font-semibold text-sm text-black-text mb-1">Feature Engineering</div>
-                          <div className="text-xs text-gray-muted">{selectedFeatures.length > 0 ? `${selectedFeatures.length} features selected` : 'Not configured'}</div>
-                          <div className="text-xs text-gray-muted mt-1">Scaling: {scalingMethod}</div>
+                          <div className="text-xs text-gray-muted">{selectedFeatures.length > 0 ? `${selectedFeatures.length} features engineered` : 'Not configured'}</div>
                         </div>
                       </div>
-                    </div>
-                    
-                    <div className="bg-white/80 rounded-xl p-4">
+                    </button>
+
+                    <button onClick={() => setActiveTab('feature-selection')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
+                      <div className="flex items-start gap-3">
+                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
+                          finalFeatures.length > 0 ? 'bg-green-600' : 'bg-gray-300'
+                        }`}>
+                          {finalFeatures.length > 0 ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">6</span>}
+                        </div>
+                        <div className="flex-1">
+                          <div className="font-semibold text-sm text-black-text mb-1">Feature Selection</div>
+                          <div className="text-xs text-gray-muted">{finalFeatures.length > 0 ? `${finalFeatures.length} features confirmed for training` : 'Not confirmed yet'}</div>
+                        </div>
+                      </div>
+                    </button>
+
+                    <button onClick={() => setActiveTab('validation')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isValidationComplete ? 'bg-green-600' : 'bg-gray-300'
                         }`}>
-                          {isValidationComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">5</span>}
+                          {isValidationComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">7</span>}
                         </div>
                         <div className="flex-1">
                           <div className="font-semibold text-sm text-black-text mb-1">Validation Status</div>
                           <div className="text-xs text-gray-muted">
-                            {validationResults 
+                            {validationResults
                               ? `${validationResults.passed}/${validationResults.total_checks} checks passed`
                               : 'Not run yet'}
                           </div>
                         </div>
                       </div>
-                    </div>
-                    
+                    </button>
+
                     <div className="bg-white/80 rounded-xl p-4">
                       <div className="flex items-start gap-3">
                         <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
                           isReadyForTraining ? 'bg-green-600' : 'bg-gray-300'
                         }`}>
-                          {isReadyForTraining ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">6</span>}
+                          {isReadyForTraining ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">8</span>}
                         </div>
                         <div className="flex-1">
                           <div className="font-semibold text-sm text-black-text mb-1">Ready for Training</div>
@@ -3572,8 +4010,12 @@ export default function DataPreparationPage() {
                         <span className="text-sm font-semibold text-purple-primary">{selectedBatch.totalRecords}</span>
                       </div>
                       <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Selected Features</span>
-                        <span className="text-sm font-semibold text-black-text">{selectedFeatures.length || selectedBatch.features}</span>
+                        <span className="text-sm text-gray-muted">Engineered Features</span>
+                        <span className="text-sm font-semibold text-black-text">{selectedFeatures.length > 0 ? selectedFeatures.length : 'Not configured'}</span>
+                      </div>
+                      <div className="flex items-center justify-between py-2 border-b border-white/40">
+                        <span className="text-sm text-gray-muted">Final Selected Features</span>
+                        <span className="text-sm font-semibold text-black-text">{finalFeatures.length > 0 ? finalFeatures.length : 'Not confirmed'}</span>
                       </div>
                       <div className="flex items-center justify-between py-2 border-b border-white/40">
                         <span className="text-sm text-gray-muted">Target Column</span>
@@ -3585,7 +4027,7 @@ export default function DataPreparationPage() {
                       </div>
                       <div className="flex items-center justify-between py-2 border-b border-white/40">
                         <span className="text-sm text-gray-muted">Labeled Records</span>
-                        <span className="text-sm font-semibold text-green">{selectedBatch.labeledRecords ?? 0}</span>
+                        <span className="text-sm font-semibold text-green">{labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0}</span>
                       </div>
                       <div className="flex items-center justify-between py-2">
                         <span className="text-sm text-gray-muted">Status</span>
@@ -3632,15 +4074,15 @@ export default function DataPreparationPage() {
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
-                        <span className="text-gray-muted">Target Set</span>
-                        <span className={`font-semibold ${targetColumn ? 'text-green' : 'text-red-600'}`}>
-                          {targetColumn ? 'Yes' : 'No'}
+                        <span className="text-gray-muted">Target Confirmed</span>
+                        <span className={`font-semibold ${isTargetComplete ? 'text-green' : 'text-red-600'}`}>
+                          {isTargetComplete ? 'Yes' : 'No'}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span className="text-gray-muted">Features Selected</span>
-                        <span className={`font-semibold ${selectedFeatures.length > 0 ? 'text-green' : 'text-red-600'}`}>
-                          {selectedFeatures.length > 0 ? 'Yes' : 'No'}
+                        <span className={`font-semibold ${finalFeatures.length > 0 ? 'text-green' : 'text-red-600'}`}>
+                          {finalFeatures.length > 0 ? 'Yes' : 'No'}
                         </span>
                       </div>
                       <div className="flex items-center justify-between">

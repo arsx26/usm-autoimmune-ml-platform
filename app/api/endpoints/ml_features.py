@@ -20,9 +20,72 @@ from app.schemas.feature_engineering import (
 )
 from app.services.ml_bridge_service import MLBridgeService
 from app.ml.feature_engineering_pipeline import FeatureEngineeringPipeline
+from app.services.pipeline_run_service import set_feature_selection_summary, set_feature_engineering_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Column name prefixes that are labels / internal metadata, never predictors.
+_FEATURE_EXCLUDE_PREFIXES = ("labels_", "_labeling", "record_id", "patient_id", "id")
+# Guard against one-hot explosion from free-text / ID-like categoricals.
+_MAX_CATEGORICAL_LEVELS = 20
+
+
+def _build_model_feature_matrix(df: "pd.DataFrame", target_column: str):
+    """
+    Build a model-ready feature matrix from a prepared dataframe.
+
+    Numeric columns pass through 1:1; categorical (object/category) columns are
+    one-hot encoded (drop_first=True) so clinically meaningful variables like
+    sex or ethnicity actually participate in feature selection / correlation
+    analysis instead of being silently dropped by a numeric-only filter. This
+    mirrors the real training pipeline (FeatureEngineeringPipeline one-hot
+    encodes the same way), so previews and training don't diverge.
+
+    Returns (X_df, numeric_cols, encoded_categoricals, skipped_categoricals):
+      - X_df: DataFrame of numeric + one-hot indicator columns (bool cast to float)
+      - numeric_cols: original numeric predictor names
+      - encoded_categoricals: original categorical names that were one-hot encoded
+      - skipped_categoricals: [{column, reason}] left out (too high-cardinality / non-scalar)
+    """
+    def _is_excluded(col_name: str) -> bool:
+        return col_name == target_column or any(col_name.startswith(p) for p in _FEATURE_EXCLUDE_PREFIXES)
+
+    numeric_cols = [
+        c for c in df.columns
+        if pd.api.types.is_numeric_dtype(df[c]) and not _is_excluded(c)
+    ]
+    categorical_candidates = [
+        c for c in df.columns
+        if not _is_excluded(c)
+        and c not in numeric_cols
+        and (df[c].dtype == object or isinstance(df[c].dtype, pd.CategoricalDtype))
+    ]
+
+    X_parts = [df[numeric_cols].copy()] if numeric_cols else []
+    encoded_categoricals = []
+    skipped_categoricals = []
+    for c in categorical_candidates:
+        col = df[c]
+        try:
+            n_levels = int(col.nunique(dropna=True))
+        except TypeError:
+            # unhashable values (lists/dicts) can't be a categorical feature
+            skipped_categoricals.append({"column": c, "reason": "non-scalar values"})
+            continue
+        if n_levels < 2:
+            continue  # constant -> carries no signal
+        if n_levels > _MAX_CATEGORICAL_LEVELS:
+            skipped_categoricals.append({"column": c, "reason": f"{n_levels} distinct values (> {_MAX_CATEGORICAL_LEVELS})"})
+            continue
+        dummies = pd.get_dummies(col, prefix=c, drop_first=True, dummy_na=False)
+        if dummies.shape[1] == 0:
+            continue
+        X_parts.append(dummies.astype(float))
+        encoded_categoricals.append(c)
+
+    X_df = pd.concat(X_parts, axis=1) if X_parts else pd.DataFrame(index=df.index)
+    return X_df, numeric_cols, encoded_categoricals, skipped_categoricals
 
 
 @router.post("/engineer-features", response_model=FeatureEngineeringResponse)
@@ -285,6 +348,19 @@ async def engineer_features(
         except Exception as _fe_save_err:
             logger.warning(f"Could not save FE specs to MinIO (non-fatal): {_fe_save_err}")
 
+        try:
+            set_feature_engineering_summary(
+                db, request.import_batch_id,
+                {
+                    "engineering_config": request.dict(exclude={"import_batch_id", "target_column"}),
+                    "new_features": [f.name for f in new_features],
+                    "features_added": features_added,
+                },
+                user_id=current_user.id,
+            )
+        except Exception as _fe_persist_err:
+            logger.warning(f"Could not persist feature engineering summary (non-fatal): {_fe_persist_err}")
+
         return FeatureEngineeringResponse(
             success=True,
             message=f"Successfully engineered {features_added} new features",
@@ -436,39 +512,49 @@ async def detect_correlated_features(
 
         df: pd.DataFrame = data_result["df"]
 
-        # Keep only numeric, non-label columns
-        exclude_prefixes = ("labels_", "_labeling", "record_id", "patient_id", "id")
-        numeric_cols = [
-            c for c in df.columns
-            if pd.api.types.is_numeric_dtype(df[c])
-            and not any(c.startswith(p) for p in exclude_prefixes)
-            and c != target_column
-        ]
+        # Numeric columns plus one-hot-encoded categoricals (same matrix LASSO
+        # sees), so a categorical level that is collinear with another predictor
+        # is actually flagged instead of silently ignored.
+        X_df, numeric_cols, encoded_categoricals, skipped_categoricals = _build_model_feature_matrix(df, target_column)
+        feature_cols = list(X_df.columns)
 
-        if len(numeric_cols) < 2:
-            return {"correlated_pairs": [], "features_to_remove": [], "threshold": threshold}
+        if len(feature_cols) < 2:
+            return {
+                "import_batch_id": import_batch_id,
+                "threshold": threshold,
+                "n_features_checked": len(feature_cols),
+                "n_numeric_features": len(numeric_cols),
+                "encoded_categoricals": encoded_categoricals,
+                "skipped_categoricals": skipped_categoricals,
+                "correlated_pairs": [],
+                "features_to_remove": [],
+                "features_to_keep": feature_cols,
+            }
 
-        corr_matrix = df[numeric_cols].corr(method="pearson").abs()
+        corr_matrix = X_df.corr(method="pearson").abs()
+        spearman_matrix = X_df.corr(method="spearman")
 
         # Collect pairs above threshold (upper triangle only, skip diagonal)
         correlated_pairs = []
         features_to_remove = set()
-        for i in range(len(numeric_cols)):
-            for j in range(i + 1, len(numeric_cols)):
+        for i in range(len(feature_cols)):
+            for j in range(i + 1, len(feature_cols)):
                 r = corr_matrix.iloc[i, j]
                 if pd.isna(r) or r < threshold:
                     continue
-                col_a = numeric_cols[i]
-                col_b = numeric_cols[j]
+                col_a = feature_cols[i]
+                col_b = feature_cols[j]
                 # Recommend removing the lower-variance feature
-                var_a = float(df[col_a].var())
-                var_b = float(df[col_b].var())
+                var_a = float(X_df[col_a].var())
+                var_b = float(X_df[col_b].var())
                 remove = col_a if var_a <= var_b else col_b
                 features_to_remove.add(remove)
+                spearman_r = spearman_matrix.iloc[i, j]
                 correlated_pairs.append({
                     "feature_a": col_a,
                     "feature_b": col_b,
                     "correlation": round(float(r), 4),
+                    "spearman": round(float(spearman_r), 4) if pd.notna(spearman_r) else None,
                     "recommended_remove": remove,
                 })
 
@@ -478,10 +564,13 @@ async def detect_correlated_features(
         return {
             "import_batch_id": import_batch_id,
             "threshold": threshold,
+            "n_features_checked": len(feature_cols),
             "n_numeric_features": len(numeric_cols),
+            "encoded_categoricals": encoded_categoricals,
+            "skipped_categoricals": skipped_categoricals,
             "correlated_pairs": correlated_pairs,
             "features_to_remove": sorted(features_to_remove),
-            "features_to_keep": sorted(set(numeric_cols) - features_to_remove),
+            "features_to_keep": sorted(set(feature_cols) - features_to_remove),
         }
     except HTTPException:
         raise
@@ -503,26 +592,62 @@ async def run_lasso_feature_selection(
     alpha: float = 0.00001,
     target_column: str = "labels_disease_classification",
     max_iter: int = 2000,
+    use_cv: bool = False,
+    tie_breaking: str = "min_cv_loss",
+    compute_correlations: bool = False,
+    correlation_threshold: float = 0.80,
+    compute_stability: bool = False,
+    n_resamples: int = 20,
+    random_state: int = 42,
+    analysis_type: str = "auto",
     current_user: User = Depends(require_researcher_or_admin),
     db: Session = Depends(get_db),
 ):
     """
-    Run LASSO (L1) feature selection via LogisticRegression.
+    Run L1-regularized feature selection — a preview tool, not a train/test split.
 
-    For small datasets (n~100) the research framework recommends a very
-    low alpha (0.00001–0.0001) so the L1 penalty is weak enough to keep
-    most informative features rather than aggressively zeroing them out.
+    Two modes:
+    - Manual (default, use_cv=False): fit once at the given `alpha`. For small
+      datasets (n~100) the research framework recommends a very low alpha
+      (0.00001–0.0001) so the L1 penalty is weak enough to keep most
+      informative features rather than aggressively zeroing them out.
+    - Cross-validated (use_cv=True): search a log-spaced alpha/C grid with
+      stratified CV and pick a candidate per `tie_breaking`
+      ('min_cv_loss' or 'one_standard_error').
 
-    Returns features ranked by mean |coefficient| across all classes,
-    with zero-coefficient features marked as 'removed'.
+    Delegates the actual fitting to DatasetGenerator._lasso_feature_selection -
+    the same, leakage-safety-reviewed implementation the real training pipeline
+    uses - so this preview and real training never silently diverge in how
+    features get selected.
+
+    Returns features ranked by |coefficient|, zero-coefficient features marked
+    'removed', plus degenerate-case warnings, optional correlation pairs,
+    optional selection-stability frequencies (via resampling), and a
+    reproducibility block (params, seed, library versions, timestamp).
+
+    analysis_type: 'auto' (default) lets the target's own values decide
+    classification vs. regression; this endpoint is classification-only by
+    design (the target is always label-encoded below), so 'regression' is
+    rejected with a 400 - use the full training pipeline for a regression
+    preview instead.
     """
-    import numpy as np
-    from sklearn.linear_model import LogisticRegression
-    from sklearn.preprocessing import StandardScaler, LabelEncoder
-    from sklearn.impute import SimpleImputer
+    from app.ml.training.dataset_generator import DatasetGenerator
+    from sklearn.preprocessing import LabelEncoder
 
     if alpha <= 0:
         raise HTTPException(status_code=400, detail="alpha must be > 0")
+    if tie_breaking not in ("min_cv_loss", "one_standard_error"):
+        raise HTTPException(status_code=400, detail="tie_breaking must be 'min_cv_loss' or 'one_standard_error'")
+    if analysis_type not in ("auto", "classification", "regression"):
+        raise HTTPException(status_code=400, detail="analysis_type must be 'auto', 'classification', or 'regression'")
+    if analysis_type == "regression":
+        # This preview endpoint always label-encodes y to class codes (see
+        # below) - treating those codes as a regression target has no real
+        # meaning. Regression previews aren't supported here by design.
+        raise HTTPException(
+            status_code=400,
+            detail="This preview endpoint is for classification targets only; analysis_type='regression' is not supported here."
+        )
 
     try:
         bridge = MLBridgeService(db)
@@ -547,78 +672,112 @@ async def run_lasso_feature_selection(
 
         df = df.loc[y_raw.index]
 
-        # Feature matrix — numeric only
-        exclude_prefixes = ("labels_", "_labeling", "record_id", "patient_id", "id")
-        feature_cols = [
-            c for c in df.columns
-            if pd.api.types.is_numeric_dtype(df[c])
-            and not any(c.startswith(p) for p in exclude_prefixes)
-            and c != target_column
-        ]
+        # Feature matrix. Numeric columns enter directly; categorical columns
+        # are one-hot encoded so clinically meaningful variables like sex or
+        # ethnicity actually participate in LASSO instead of being silently
+        # dropped by a numeric-only filter. Shared with detect-correlations so
+        # both views of the same batch see the same predictors, and mirrors the
+        # training pipeline's one-hot handling.
+        X_df, numeric_cols, encoded_categoricals, skipped_categoricals = _build_model_feature_matrix(df, target_column)
+        if X_df.shape[1] == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="No usable feature columns found (no numeric or low-cardinality categorical predictors)"
+            )
+        feature_cols = list(X_df.columns)
 
-        if not feature_cols:
-            raise HTTPException(status_code=400, detail="No numeric feature columns found")
-
-        X = df[feature_cols].values.astype(float)
-
-        # Impute, then scale (LASSO is scale-dependent)
-        imputer = SimpleImputer(strategy="median")
-        X = imputer.fit_transform(X)
-
-        scaler = StandardScaler()
-        X_scaled = scaler.fit_transform(X)
-
-        # Encode labels
+        # Encode labels (nominal classes -> integer codes, same convention the
+        # training pipeline uses so _lasso_feature_selection's classification
+        # auto-detection recognizes this as a classification target)
         le = LabelEncoder()
-        y = le.fit_transform(y_raw.astype(str))
+        y = pd.Series(le.fit_transform(y_raw.astype(str)), index=X_df.index)
         n_classes = len(le.classes_)
 
-        # C = 1 / (n_samples * alpha)  — sklearn convention
-        C_value = 1.0 / (max(len(y), 1) * alpha)
-
-        clf = LogisticRegression(
-            penalty="l1",
-            solver="saga",
-            C=C_value,
-            multi_class="auto",
-            max_iter=max_iter,
-            random_state=42,
+        gen = DatasetGenerator(db)
+        _, _, selected_features, report = gen._lasso_feature_selection(
+            X_df, y,
+            X_test=None,
+            alpha=alpha,
+            random_state=random_state,
+            manual_alpha=(None if use_cv else alpha),
+            tie_breaking=tie_breaking,
+            compute_correlations=compute_correlations,
+            correlation_threshold=correlation_threshold,
+            compute_stability=compute_stability,
+            n_resamples=n_resamples,
+            analysis_type=analysis_type,
+            categorical_source_columns=(encoded_categoricals or None),
         )
-        clf.fit(X_scaled, y)
 
-        # coef_ shape: (n_classes, n_features) for multi-class, (1, n_features) for binary
-        coef_matrix = np.abs(clf.coef_)
-        mean_importance = coef_matrix.mean(axis=0)  # average across classes
+        # Surface excluded categoricals as warnings so a silent drop is visible.
+        for sk in skipped_categoricals:
+            report["warnings"].append(
+                f"Categorical column '{sk['column']}' was not encoded ({sk['reason']}) and is excluded from feature selection."
+            )
 
-        results = []
-        for idx, col in enumerate(feature_cols):
-            importance = float(mean_importance[idx])
-            results.append({
+        coefficients = report["coefficients"]
+        results = [
+            {
                 "feature": col,
-                "mean_abs_coef": round(importance, 6),
-                "selected": importance > 1e-8,  # non-zero coefficient
-            })
-
-        # Sort by importance descending
+                "mean_abs_coef": round(abs(coefficients.get(col, 0.0)), 6),
+                "selected": col in selected_features,
+            }
+            for col in feature_cols
+        ]
         results.sort(key=lambda x: x["mean_abs_coef"], reverse=True)
-        selected = [r["feature"] for r in results if r["selected"]]
         removed = [r["feature"] for r in results if not r["selected"]]
+
+        if not selected_features:
+            report["warnings"].append("0 features selected at this strength - try a lower alpha or enable cross-validated alpha search.")
+
+        set_feature_selection_summary(
+            db, import_batch_id,
+            {
+                "mode": report["mode"],
+                "tie_breaking": report["tie_breaking"],
+                "alpha_used": report["alpha_used"],
+                "correlation_threshold": correlation_threshold if compute_correlations else None,
+                "n_features_selected": len(selected_features),
+                "n_features_input": len(feature_cols),
+                "reproducibility": report["reproducibility"],
+            },
+            user_id=current_user.id
+        )
 
         return {
             "import_batch_id": import_batch_id,
             "target_column": target_column,
             "alpha": alpha,
-            "C_value": round(C_value, 6),
+            "mode": report["mode"],
+            "tie_breaking": report["tie_breaking"],
+            "alpha_used": report["alpha_used"],
+            "C_value": round(report["C_used"], 6) if report["C_used"] else None,
             "n_labeled_records": len(y),
             "n_classes": n_classes,
             "class_labels": list(le.classes_),
             "n_features_input": len(feature_cols),
-            "n_features_selected": len(selected),
+            "n_features_selected": len(selected_features),
             "n_features_removed": len(removed),
+            # Source-column accounting so the UI can reconcile raw columns ->
+            # model features (numeric pass through 1:1, each categorical fans
+            # out into one-or-more indicator columns).
+            "n_source_columns": len(numeric_cols) + len(encoded_categoricals) + len(skipped_categoricals),
+            "n_numeric_features": len(numeric_cols),
+            "encoded_categoricals": encoded_categoricals,
+            "skipped_categoricals": skipped_categoricals,
             "features": results,          # all features with scores
-            "selected_features": selected,
+            "selected_features": selected_features,
             "removed_features": removed,
-            "converged": bool(clf.n_iter_[0] < max_iter) if hasattr(clf, "n_iter_") else True,
+            # Dummy columns grouped back to their original variable (e.g.
+            # demographics_sex_M -> demographics_sex) with a single selected flag.
+            "coefficients_by_variable": report.get("coefficients_by_variable"),
+            "stability_by_variable": report.get("stability_by_variable"),
+            "warnings": report["warnings"],
+            "correlation_pairs": report["correlation_pairs"],
+            "stability": report["stability"],
+            "analysis_type": report["analysis_type"],
+            "is_classification": report["is_classification"],
+            "reproducibility": report["reproducibility"],
         }
     except HTTPException:
         raise
