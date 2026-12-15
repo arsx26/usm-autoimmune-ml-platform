@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
   Brain, Sparkles, Info, RefreshCw, AlertCircle,
-  Search, Trash2, Plus, Code2, ListChecks
+  Search, Trash2, Plus, Code2, ListChecks, Loader2
 } from 'lucide-react';
 import {
   BarChart, Bar, Cell, ComposedChart, XAxis, YAxis, CartesianGrid,
@@ -10,7 +10,7 @@ import {
 import DashboardLayout from '../components/DashboardLayout';
 import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
-import { explainabilityAPI } from '../services/api-complete';
+import { explainabilityAPI, scorecardAPI } from '../services/api-complete';
 import { authAPI } from '../services/api';
 import api from '../services/api';
 import {
@@ -42,6 +42,8 @@ export default function ModelExplainabilityPageConnected() {
   const [scenarios, setScenarios] = useState([]);
   const [activeScenarioId, setActiveScenarioId] = useState(null);
   const [error, setError] = useState(null);
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [sampleTrueLabel, setSampleTrueLabel] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
   const [userMessage, setUserMessage] = useState('');
 
@@ -86,6 +88,7 @@ export default function ModelExplainabilityPageConnected() {
 
   function selectModel(modelId, modelListOverride) {
     setSelectedModel(modelId);
+    setSampleTrueLabel(null);
     const m = (modelListOverride || models).find(x => x.id === modelId);
     if (m?.featureNames?.length > 0) {
       setPatientData(Object.fromEntries(m.featureNames.map(f => [f, 0])));
@@ -118,7 +121,36 @@ export default function ModelExplainabilityPageConnected() {
     if (selectedModelFeatures.length > 0) {
       setPatientData(Object.fromEntries(selectedModelFeatures.map(f => [f, 0])));
     }
+    setSampleTrueLabel(null);
     setError(null);
+  }
+
+  async function handleAutoFillPatient() {
+    if (!selectedModel) {
+      setError('Select a model first');
+      return;
+    }
+    setAutoFilling(true);
+    try {
+      const result = await scorecardAPI.getSamplePatient(selectedModel);
+      const relevantFeatures = selectedModelFeatures.length > 0
+        ? selectedModelFeatures
+        : Object.keys(result.patient_data);
+      const filled = Object.fromEntries(
+        relevantFeatures
+          .filter(feat => result.patient_data[feat] !== undefined)
+          .map(feat => [feat, result.patient_data[feat]])
+      );
+      setPatientData(filled);
+      if (inputMode === 'json') setJsonDraft(JSON.stringify(filled, null, 2));
+      setSampleTrueLabel(result.true_label);
+      setError(null);
+    } catch (err) {
+      console.error('Auto-fill failed:', err);
+      setError(err.response?.data?.detail || 'Could not load a sample patient for this model');
+    } finally {
+      setAutoFilling(false);
+    }
   }
 
   function updateScenario(id, patch) {
@@ -313,6 +345,14 @@ export default function ModelExplainabilityPageConnected() {
                 <label className="text-sm font-semibold text-gray-700">Patient Features</label>
                 <div className="flex gap-1">
                   <button
+                    onClick={handleAutoFillPatient}
+                    disabled={autoFilling || !selectedModel}
+                    className="text-xs px-2.5 py-1 rounded-md font-medium flex items-center gap-1 border border-violet-200 text-violet-700 hover:bg-violet-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    {autoFilling ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+                    Auto-fill from test data
+                  </button>
+                  <button
                     onClick={() => setInputMode('form')}
                     className={`text-xs px-2.5 py-1 rounded-md font-medium ${inputMode === 'form' ? 'bg-violet-600 text-white' : 'bg-gray-100 text-gray-600'}`}
                   >
@@ -326,6 +366,12 @@ export default function ModelExplainabilityPageConnected() {
                   </button>
                 </div>
               </div>
+
+              {sampleTrueLabel !== null && (
+                <p className="text-xs text-violet-600 mt-1">
+                  Auto-filled from a held-out test patient (actual outcome: {sampleTrueLabel === 1 ? 'high disease activity' : 'low/moderate disease activity'}) — see if the explanation below agrees.
+                </p>
+              )}
 
               {inputMode === 'form' ? (
                 selectedModelFeatures.length > 0 ? (
@@ -354,7 +400,7 @@ export default function ModelExplainabilityPageConnected() {
                 />
               )}
               <p className="text-xs text-gray-500 mt-1">
-                Feature names are auto-loaded from the selected model. Replace the 0 values with real patient measurements.
+                Feature names are auto-loaded from the selected model. Replace the 0 values with actual patient measurements.
               </p>
             </div>
 

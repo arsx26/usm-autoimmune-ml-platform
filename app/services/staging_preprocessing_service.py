@@ -982,11 +982,16 @@ class StagingPreprocessingService:
             session_id: Preview session ID
             df: Preprocessed DataFrame
         """
+        # Preserve the session's original owner before the old rows are deleted
+        existing_owner_id = self.db.query(ImportPreviewStaging.user_id).filter(
+            ImportPreviewStaging.session_id == session_id
+        ).limit(1).scalar()
+
         # Delete old records
         self.db.query(ImportPreviewStaging).filter(
             ImportPreviewStaging.session_id == session_id
         ).delete()
-        
+
         # Insert new records
         for idx, row in df.iterrows():
             # Convert row to dict, handle NaN
@@ -994,10 +999,11 @@ class StagingPreprocessingService:
             for key, value in row_dict.items():
                 if pd.isna(value):
                     row_dict[key] = None
-            
+
             # Get original record to preserve metadata
             staging_record = ImportPreviewStaging(
                 session_id=session_id,
+                user_id=existing_owner_id,
                 dataset_type='preprocessed',
                 dataset_name=f'Preprocessed Session {session_id}',
                 row_data=row_dict,

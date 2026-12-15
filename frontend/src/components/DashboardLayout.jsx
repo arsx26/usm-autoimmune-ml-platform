@@ -3,6 +3,7 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { authAPI } from '../services/api';
 import ChatbotWidget from './ChatbotWidget';
 import TrainingStatusBar from './TrainingStatusBar';
+import ClinicianLayout from './ClinicianLayout';
 import myAriaLogo from '../assets/myaria-logo.png';
 import {
   LayoutDashboard,
@@ -24,7 +25,8 @@ import {
   Tag,
   Settings,
   Award,
-  Eye
+  Eye,
+  ClipboardCheck
 } from 'lucide-react';
 
 export default function DashboardLayout({ children }) {
@@ -67,7 +69,7 @@ export default function DashboardLayout({ children }) {
     }
   };
 
-  const navSections = [
+  const fullNav = [
     {
       label: 'Platform',
       items: [
@@ -81,19 +83,31 @@ export default function DashboardLayout({ children }) {
       items: [
         { icon: Zap, label: 'Training Jobs', path: '/training', badge: null },
         { icon: Layers, label: 'Registry', path: '/models', badge: null },
-        { icon: BarChart3, label: 'Comparison', path: '/model-comparison', badge: null },
-        { icon: Eye, label: 'Explainability', path: '/explainability', badge: null }
+        { icon: BarChart3, label: 'Comparison', path: '/model-comparison', badge: null }
       ]
     },
     {
-      label: 'Clinical Operations',
+      label: 'Clinical Insights',
       items: [
+        { icon: ClipboardCheck, label: 'Clinical Review', path: '/review', badge: null },
+        { icon: Eye, label: 'Explainability', path: '/explainability', badge: null },
         { icon: Upload, label: 'Predictions', path: '/batch-prediction', badge: null },
-        { icon: Award, label: 'Patient Scoring', path: '/scorecard', badge: null },
-        { icon: Database, label: 'Clinical Review', path: '/data-catalog', badge: null }
+        { icon: Award, label: 'Patient Scoring', path: '/scorecard', badge: null }
       ]
     }
   ];
+
+  // Clinicians (≤5 modules) navigate from a top HEADER bar, not the sidebar.
+  // Same design system; only navigation placement differs.
+  if (user?.role === 'clinician') {
+    return (
+      <ClinicianLayout user={user} onLogout={handleLogout}>
+        {children}
+      </ClinicianLayout>
+    );
+  }
+
+  const navSections = fullNav;
 
   const currentPath = window.location.pathname;
 

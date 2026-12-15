@@ -103,6 +103,7 @@ export default function DataPipelinePage() {
   // Preview state
 const [sessionId, setSessionId] = useState(null);
   const [previewData, setPreviewData] = useState(null); // {rows, columns, total_rows}
+  const [domainCheck, setDomainCheck] = useState(null); // {is_likely_sle_data, warning, matched_groups}
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize] = useState(20);
   const [editingCell, setEditingCell] = useState(null); // {rowIndex, columnName, value}
@@ -293,6 +294,10 @@ const [sessionId, setSessionId] = useState(null);
     
     addLog(`Detected ${uploadResult.row_count} rows, ${uploadResult.columns?.length || 0} columns`, 'success', 'CheckCircle');
     setSessionId(uploadResult.session_id);
+    setDomainCheck(uploadResult.domain_check || null);
+    if (uploadResult.domain_check && !uploadResult.domain_check.is_likely_sle_data) {
+      addLog(uploadResult.domain_check.warning, 'warning', 'Info');
+    }
     setOcrProgress({ current: 1, total: 1, status: `Detected ${uploadResult.row_count} rows` });
     
     // Step 2: Fetch preview
@@ -982,6 +987,15 @@ const [sessionId, setSessionId] = useState(null);
 
           {stage === 'preview' && previewData && (
             <div className="space-y-4">
+              {domainCheck && !domainCheck.is_likely_sle_data && (
+                <div className="flex items-start gap-3 bg-amber-50 border border-amber-200 rounded-lg p-4">
+                  <AlertCircle className="w-5 h-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-sm font-semibold text-amber-800">This doesn't look like SLE/autoimmune clinical data</p>
+                    <p className="text-sm text-amber-700 mt-1">{domainCheck.warning}</p>
+                  </div>
+                </div>
+              )}
               {/* Preview Header */}
               <div className="bg-white rounded-lg shadow-sm p-6">
                 <div className="flex items-center justify-between mb-4">

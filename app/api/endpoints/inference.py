@@ -603,6 +603,20 @@ async def predict_by_dataset(
             patient_data_list=patients_data
         )
 
+        # Attach record_id and any medication-related raw columns back onto
+        # each result (backlog #6.3) - predict_batch() runs patient_data_list
+        # through predict_single() 1:1 with no per-item try/except, so results
+        # and patients_data stay index-aligned here.
+        MEDICATION_KEYWORDS = ('medication', 'meds', 'drug')
+        for i, r in enumerate(results):
+            raw_record = patients_data[i] if i < len(patients_data) else {}
+            r['record_id'] = str(raw_record.get('record_id', i))
+            medications = {
+                k: v for k, v in raw_record.items()
+                if any(kw in k.lower() for kw in MEDICATION_KEYWORDS) and v not in (None, '', [])
+            }
+            r['medications'] = medications or None
+
         predictions = [PredictionResponse(**r) for r in results]
 
         # 5. Save results to MinIO

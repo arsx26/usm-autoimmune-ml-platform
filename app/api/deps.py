@@ -20,6 +20,7 @@ class UserRole:
     ADMIN = "admin"
     RESEARCHER = "researcher"
     VIEWER = "viewer"
+    CLINICIAN = "clinician"
 
 
 async def get_current_user(
@@ -153,4 +154,24 @@ def require_researcher_or_admin(
     current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.RESEARCHER]))
 ) -> User:
     """Shorthand for researcher or admin access"""
+    return current_user
+
+
+def require_not_clinician(
+    current_user: User = Depends(require_role([UserRole.ADMIN, UserRole.RESEARCHER, UserRole.VIEWER]))
+) -> User:
+    """Shorthand for any role except clinician — clinicians get read-only access."""
+    return current_user
+
+
+def require_clinical_staff(
+    current_user: User = Depends(
+        require_role([UserRole.ADMIN, UserRole.RESEARCHER, UserRole.CLINICIAN])
+    )
+) -> User:
+    """Shorthand for clinical/study staff access — excludes 'viewer'.
+
+    Use for endpoints that expose patient clinical records: a plain viewer
+    account must not be able to read identifiable patient data.
+    """
     return current_user

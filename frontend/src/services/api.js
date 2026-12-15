@@ -816,7 +816,11 @@ export const dashboardAPI = {
       const { includeAdminStats = false } = options;
       const [uploadsData, labelingData, platformData, modelsData, trainingData] = await Promise.allSettled([
         flexibleAPI.getRecentUploads(100, true, true),
-        labelingAPI.getLabelStatistics('labels_disease_classification'),
+        // NOTE: getLabelStatistics's first positional arg is datasetType, not the
+        // target column. Passing the column name here filtered by a non-existent
+        // dataset_type and silently returned 0/0/0. Use defaults (target column
+        // defaults correctly, no dataset_type filter).
+        labelingAPI.getLabelStatistics(),
         includeAdminStats ? adminAPI.getStats() : Promise.resolve({ users: {}, patients: {} }),
         mlAPI.getModels(),
         mlAPI.getTrainingHistory(100),
@@ -894,6 +898,20 @@ export const pipelineRunAPI = {
 
   fork: async (batchId) => {
     const response = await api.post(`/pipeline-runs/${batchId}/fork`);
+    return response.data;
+  },
+
+  // Batch-freezing (Phase 3): freeze-on-train lock for a batch, works even when
+  // no PipelineRun row exists (source batches often have none).
+  getLock: async (batchId) => {
+    const response = await api.get(`/pipeline-runs/${batchId}/lock`);
+    return response.data;
+  },
+
+  // Batch-freezing (Phase 3): opt-in drift monitoring for a batch whose models
+  // predate integrity tracking. Snapshots current content as a baseline.
+  startMonitoring: async (batchId) => {
+    const response = await api.post(`/pipeline-runs/${batchId}/start-monitoring`);
     return response.data;
   },
 
@@ -1188,26 +1206,6 @@ export const mlAPI = {
   getFeatureStatus: async (importBatchId) => {
     const response = await api.get(`/ml/feature-status/${importBatchId}`);
     return response.data;
-  },
-
-  /**
-   * Get target column distribution for a dataset
-   * @param {string} sessionId - Dataset session ID
-   * @param {string} targetColumn - Target column name
-   * @returns {Promise<Object>}
-   */
-  getTargetDistribution: async (sessionId, targetColumn) => {
-    const response = await api.get(`/flexible/preview/${sessionId}`);
-    const data = response.data;
-    
-    // Calculate distribution from rows
-    const distribution = {};
-    data.rows.forEach(row => {
-      const value = row[targetColumn];
-      distribution[value] = (distribution[value] || 0) + 1;
-    });
-    
-    return { distribution, total: data.total_rows };
   },
 
   /**

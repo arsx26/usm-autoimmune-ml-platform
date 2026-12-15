@@ -14,6 +14,7 @@ export function ModelPerformancePanel({ performance, className = '' }) {
   const performanceTrend = (runs && runs.length > 0)
     ? runs.map((run, idx) => ({
         run: run.id || `#${idx + 1}`,
+        model: run.model || run.id || 'Model',
         accuracy: parseFloat(run.accuracy) || 0,
       })).reverse() // oldest → newest so the line reads left-to-right
     : [];
@@ -31,6 +32,17 @@ export function ModelPerformancePanel({ performance, className = '' }) {
     : 70;
 
   const fmtPct = (v) => (v != null && v > 0 ? `${Number(v).toFixed(2)}%` : 'N/A');
+
+  // Headline ROC AUC — it's the metric the per-run chart and the trend delta are
+  // built from, so they stay consistent. The classification metrics (accuracy,
+  // precision, F1) sit in the tiles below, where a low accuracy next to a high
+  // AUC tells the real story instead of hiding it.
+  const headlineLabel = 'ROC AUC';
+  const headlineValue = Number(rocAuc).toFixed(3);
+  const suspiciouslyHigh = rocAuc != null && Number(rocAuc) >= 0.99;
+  // Flag the AUC↔accuracy gap explicitly: great ranking, poor actual classification.
+  const aucAccGap = accuracy != null && accuracy > 0 && rocAuc != null
+    && (Number(rocAuc) * 100 - Number(accuracy)) >= 20;
 
   return (
     <motion.div
@@ -60,17 +72,25 @@ export function ModelPerformancePanel({ performance, className = '' }) {
         </div>
       ) : (
       <div className="mb-4">
-        {/* Accuracy headline + real trend delta */}
-        <div className="flex items-baseline gap-3 mb-4">
-          <span className="text-xs text-gray-600 uppercase font-medium">Accuracy</span>
-          <span className="text-4xl font-bold text-gray-900">{accuracy}%</span>
+        {/* Headline (real metric) + real trend delta */}
+        <div className="flex items-baseline gap-3 mb-2">
+          <span className="text-xs text-gray-600 uppercase font-medium">{headlineLabel}</span>
+          <span className="text-4xl font-bold text-gray-900">{headlineValue}</span>
           {delta != null && Math.abs(delta) >= 0.01 && (
             <span className={`flex items-center gap-1 text-sm font-medium ${delta >= 0 ? 'text-green-600 dark:text-green-400' : 'text-red-500 dark:text-red-400'}`}>
               {delta >= 0 ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
-              {delta >= 0 ? '+' : ''}{delta.toFixed(1)}% vs previous
+              {delta >= 0 ? '+' : ''}{delta.toFixed(1)} vs previous
             </span>
           )}
         </div>
+        {(suspiciouslyHigh || aucAccGap) && (
+          <div className="mb-3 inline-flex items-center gap-1.5 text-[11px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded-full px-2.5 py-1">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+            {aucAccGap
+              ? `High ROC AUC but only ${Number(accuracy).toFixed(0)}% accuracy — ranks well, classifies poorly. Likely overfit on a small test set.`
+              : 'Unusually high — worth verifying it isn\'t overfit'}
+          </div>
+        )}
 
         <div className="mb-4 relative group">
           <div className="absolute -inset-2 rounded-2xl blur-2xl opacity-0 group-hover:opacity-100 transition-opacity duration-500" style={{ background: 'linear-gradient(135deg, rgba(74,18,89,0.08), rgba(194,24,91,0.06))' }}></div>
@@ -84,7 +104,7 @@ export function ModelPerformancePanel({ performance, className = '' }) {
               <div className="flex items-center gap-4">
                 <div className="flex items-center gap-2">
                   <div className="w-3 h-0.5 rounded-full" style={{ background: 'linear-gradient(to right, #4A1259, #C2185B)' }}></div>
-                  <span className="text-[10px] font-semibold text-slate-700 uppercase tracking-wide">Accuracy per run</span>
+                  <span className="text-[10px] font-semibold text-slate-700 uppercase tracking-wide">ROC AUC per run</span>
                 </div>
                 <div className="flex items-center gap-2">
                   <div className="w-3 h-[2px] bg-slate-300 rounded-full" style={{ borderTop: '1px dashed #94A3B8' }}></div>
@@ -146,14 +166,14 @@ export function ModelPerformancePanel({ performance, className = '' }) {
                     tickLine={{ stroke: '#CBD5E1', strokeWidth: 1 }}
                     domain={[yMin, 100]}
                     dx={-5}
-                    label={{ value: 'Accuracy %', angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 10, fill: '#475569', fontWeight: 600, letterSpacing: '0.5px' } }}
+                    label={{ value: 'ROC AUC ×100', angle: -90, position: 'insideLeft', offset: 10, style: { fontSize: 10, fill: '#475569', fontWeight: 600, letterSpacing: '0.5px' } }}
                   />
                   <Tooltip
                     contentStyle={{ backgroundColor: '#0F172A', border: 'none', borderRadius: '12px', padding: '12px 16px', fontSize: '11px', fontWeight: 600 }}
                     labelStyle={{ color: '#F1F5F9', fontWeight: 700, marginBottom: '8px', fontSize: '11px' }}
                     itemStyle={{ color: '#CBD5E1', padding: '4px 0', fontSize: '11px' }}
-                    labelFormatter={(value) => `Run ${value}`}
-                    formatter={(value) => [`${Number(value).toFixed(2)}%`, 'Accuracy']}
+                    labelFormatter={(value, payload) => (payload && payload[0]?.payload?.model) || value}
+                    formatter={(value) => [`${(Number(value)/100).toFixed(3)}`, 'ROC AUC']}
                   />
                 </ComposedChart>
               </ResponsiveContainer>
@@ -169,9 +189,9 @@ export function ModelPerformancePanel({ performance, className = '' }) {
         <div className="grid grid-cols-3 gap-4 text-sm">
           <div className="group relative overflow-hidden rounded-xl p-4 border border-slate-200/60 bg-white hover:border-slate-300 transition-all duration-300 hover:shadow-lg">
             <div className="relative">
-              <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider mb-2">ROC AUC</div>
-              <div className="text-3xl font-bold text-slate-900 mb-1">{rocAuc != null && rocAuc > 0 ? Number(rocAuc).toFixed(3) : 'N/A'}</div>
-              <div className="text-[10px] text-slate-400 font-medium">Area Under Curve</div>
+              <div className="text-[10px] text-slate-500 font-semibold uppercase tracking-wider mb-2">Accuracy</div>
+              <div className="text-3xl font-bold text-slate-900 mb-1">{fmtPct(accuracy)}</div>
+              <div className="text-[10px] text-slate-400 font-medium">Correct classifications</div>
             </div>
           </div>
 

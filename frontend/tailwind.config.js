@@ -43,6 +43,7 @@ export default {
       fontFamily: {
         syne: ['Syne', 'sans-serif'],
         sans: ['DM Sans', 'system-ui', 'sans-serif'],
+        display: ['Plus Jakarta Sans', 'system-ui', 'sans-serif'],
       },
       spacing: {
         xs: '6px',

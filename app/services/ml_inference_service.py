@@ -10,7 +10,6 @@ from sqlalchemy.orm import Session
 import logging
 
 from app.services.minio_service import get_minio_service
-from app.ml.training.dataset_generator import DatasetGenerator
 from app.ml.feature_engineering_pipeline import FeatureEngineeringPipeline
 
 logger = logging.getLogger(__name__)
@@ -80,7 +79,18 @@ class MLInferenceService:
             
             # Select only required features in correct order
             X = df[feature_names]
-            
+
+            # Values arriving from a flattened JSONB upload (or any client that
+            # doesn't pre-cast) can be strings - tree/linear models require
+            # numeric input, so coerce now rather than crashing deep inside
+            # predict_proba (e.g. XGBoost's "DataFrame.dtypes ... must be int,
+            # float, bool or category" on an object-dtype column).
+            X = X.apply(pd.to_numeric, errors='coerce')
+            if X.isna().any().any():
+                bad_cols = X.columns[X.isna().any()].tolist()
+                logger.warning(f"Non-numeric or missing value(s) for feature(s) {bad_cols}; filling with 0")
+                X = X.fillna(0)
+
             # Handle scaling if model requires it
             if requires_scaling and 'scaler' in metadata:
                 scaler = metadata['scaler']

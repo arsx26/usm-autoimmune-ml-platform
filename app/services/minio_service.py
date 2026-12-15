@@ -505,11 +505,41 @@ class MinIOService:
             
             logger.info(f"✓ Saved ML dataset to MinIO: {object_name}")
             return object_name
-        
+
         except Exception as e:
             logger.error(f"Error saving ML dataset to MinIO: {e}")
             raise
-    
+
+    def load_ml_dataset(self, object_path: str) -> Dict:
+        """
+        Load an ML-ready dataset (train/test split) that was persisted at
+        generation time by save_ml_dataset().
+
+        This recovers the EXACT features and values a model was trained on,
+        instead of regenerating from params — which drifts if the source batch
+        was edited after training (feature selection then re-runs against the
+        new data and can silently change the feature set).
+
+        Args:
+            object_path: Object name returned by save_ml_dataset()
+                         (e.g. "dataset_<batch>/dataset_<ts>.pkl")
+
+        Returns:
+            The unpickled dataset dict (X_train, X_test, y_train, y_test,
+            X_train_scaled, X_test_scaled, feature_names, metadata).
+        """
+        from app.core.artifact_security import signed_pickle_loads
+        bucket_name = "ml-datasets"
+        response = None
+        try:
+            response = self.client.get_object(bucket_name, object_path)
+            raw = response.read()
+        finally:
+            if response is not None:
+                response.close()
+                response.release_conn()
+        return signed_pickle_loads(raw, source="ml_dataset")
+
     def save_scorecard_artifacts(
         self,
         scorecard_id: str,

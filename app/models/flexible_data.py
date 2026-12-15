@@ -19,7 +19,12 @@ class ImportPreviewStaging(Base):
     
     staging_id = Column(Integer, primary_key=True, index=True)
     session_id = Column(UUID(as_uuid=True), nullable=False, index=True)
-    
+
+    # Who created this preview session. Nullable because rows created before
+    # this column existed have no owner on record - those are intentionally
+    # excluded from any user's "my uploads" view rather than guessed at.
+    user_id = Column(Integer, nullable=True, index=True)
+
     # Dataset metadata
     dataset_type = Column(String(50))  # 'SLE', 'Sjogren', 'Custom1', etc.
     dataset_name = Column(String(100))  # User-defined name
@@ -135,6 +140,11 @@ class FlexibleDatasetWide(Base):
     dataset_source = Column(String(100))  # "Hospital USM", "Manual Entry"
     import_batch_id = Column(UUID(as_uuid=True), nullable=False, index=True)
     import_method = Column(String(50))  # 'csv_upload', 'ocr_processed', 'api_import'
+
+    # Cross-researcher continuation: set when this batch's rows were physically
+    # copied from another researcher's batch via the fork endpoint. Same value
+    # repeated on every row of the batch (denormalized, same pattern as dataset_name).
+    forked_from_batch_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     
     # Normalization tracking (optional feature)
     is_normalized = Column(Boolean, default=False)
@@ -160,8 +170,10 @@ class FlexibleDatasetWide(Base):
         # GIN index on JSONB for fast queries
         Index('idx_flexible_data', 'data', postgresql_using='gin'),
         Index('idx_flexible_schema', 'schema_definition', postgresql_using='gin'),
-        # Unique constraint on record_id + dataset_type (prevent duplicates within dataset)
-        Index('idx_unique_record_dataset', 'record_id', 'dataset_type', unique=True),
+        # Unique constraint on record_id + dataset_type + import_batch_id (prevent
+        # duplicates within the same batch; a fork intentionally creates new rows
+        # with the same record_id/dataset_type under a different batch_id).
+        Index('idx_unique_record_dataset', 'record_id', 'dataset_type', 'import_batch_id', unique=True),
     )
 
 

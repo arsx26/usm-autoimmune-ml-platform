@@ -643,6 +643,17 @@ export const scorecardAPI = {
   },
 
   /**
+   * Fetch one real patient's feature values from a model's held-out test
+   * split, to auto-fill a patient-input form instead of manual entry.
+   * @param {string} jobId - Training job ID (model_id from models/list)
+   * @returns {Promise<{patient_data: object, true_label: number|null, source: string}>}
+   */
+  getSamplePatient: async (jobId) => {
+    const response = await api.get(`/ml/models/${jobId}/sample-patient`);
+    return response.data;
+  },
+
+  /**
    * Export scorecard to CSV
    * @param {string} scorecardId - Scorecard ID
    * @param {string} exportType - 'bin_tables', 'threshold_report', 'patient_scores', 'comprehensive'

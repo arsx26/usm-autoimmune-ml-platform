@@ -3,6 +3,8 @@ Data Preview API Endpoints
 Parse and preview data WITHOUT saving to database
 Allows researchers to review and edit before importing
 """
+import logging
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from sqlalchemy.orm import Session
 from typing import Optional, Dict, List, Any
@@ -20,6 +22,7 @@ from app.services.staging_preprocessing_service import StagingPreprocessingServi
 from app.services.flexible_import_service import FlexibleImportService
 from app.services.ml_data_validator import MLDataValidator
 from app.services.minio_service import get_minio_service
+from app.services.pipeline_run_service import append_preprocessing_step
 import uuid as uuid_lib
 
 router = APIRouter()
@@ -367,7 +370,13 @@ async def preprocess_missing_values(
             threshold=threshold,
             columns=columns
         )
-        
+
+        append_preprocessing_step(
+            db, session_id, "preprocess/missing-values",
+            {"method": method, "threshold": threshold, "columns": columns},
+            current_user.id
+        )
+
         return result
     
     except ValueError as e:
@@ -401,7 +410,13 @@ async def preprocess_remove_duplicates(
             session_uuid,
             keep_first=keep_first
         )
-        
+
+        append_preprocessing_step(
+            db, session_id, "preprocess/duplicates",
+            {"keep_first": keep_first},
+            current_user.id
+        )
+
         return result
     
     except ValueError as e:
@@ -441,7 +456,13 @@ async def preprocess_handle_outliers(
             threshold=threshold,
             columns=columns
         )
-        
+
+        append_preprocessing_step(
+            db, session_id, "preprocess/outliers",
+            {"method": method, "threshold": threshold, "columns": columns},
+            current_user.id
+        )
+
         return result
     
     except ValueError as e:
@@ -486,7 +507,13 @@ async def preprocess_aggregate_patients(
             patient_id_column=patient_id_column,
             aggregation_strategy=strategy
         )
-        
+
+        append_preprocessing_step(
+            db, session_id, "preprocess/aggregate-patients",
+            {"patient_id_column": patient_id_column, "strategy": strategy},
+            current_user.id
+        )
+
         return result
     
     except ValueError as e:
@@ -524,9 +551,15 @@ async def preprocess_normalize_data(
             method=method,
             columns=columns
         )
-        
+
+        append_preprocessing_step(
+            db, session_id, "preprocess/normalize",
+            {"method": method, "columns": columns},
+            current_user.id
+        )
+
         return result
-    
+
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception as e:
@@ -646,10 +679,10 @@ async def save_preprocessed_to_wide_table(
                 )
                 
                 result['minio_path'] = minio_path
-                print(f"✓ Preprocessed data saved to MinIO: {minio_path}")
+                logger.warning(f"✓ Preprocessed data saved to MinIO: {minio_path}")
         
         except Exception as e:
-            print(f"⚠️  Warning: Failed to save to MinIO: {str(e)}")
+            logger.warning(f"⚠️  Warning: Failed to save to MinIO: {str(e)}")
             # Don't fail the request, just log the warning
         
         return result

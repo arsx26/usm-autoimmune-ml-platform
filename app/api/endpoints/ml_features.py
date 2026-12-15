@@ -739,6 +739,11 @@ async def run_lasso_feature_selection(
                 "correlation_threshold": correlation_threshold if compute_correlations else None,
                 "n_features_selected": len(selected_features),
                 "n_features_input": len(feature_cols),
+                # Names + grouping so the clinician Review page can show WHICH
+                # features LASSO kept, not just how many. Capped to stay small.
+                "selected_features": selected_features[:50],
+                "encoded_categoricals": encoded_categoricals,
+                "analysis_type": report["analysis_type"],
                 "reproducibility": report["reproducibility"],
             },
             user_id=current_user.id

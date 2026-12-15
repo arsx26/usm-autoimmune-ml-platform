@@ -15,6 +15,7 @@ from app.models.user import User
 from app.services.ml_schema_validator import MLSchemaValidator
 from app.services.data_provenance_service import DataProvenanceService
 from app.services.ml_bridge_service import MLBridgeService
+from app.services.pipeline_run_service import set_validation_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -57,7 +58,12 @@ async def validate_schema_for_ml(
             min_records=min_records,
             target_column=target_column
         )
-        
+
+        try:
+            set_validation_summary(db, import_batch_id or session_id, validation_report, user_id=current_user.id)
+        except Exception as _val_persist_err:
+            logger.warning(f"Could not persist validation summary (non-fatal): {_val_persist_err}")
+
         return validation_report
     
     except ValueError as e:

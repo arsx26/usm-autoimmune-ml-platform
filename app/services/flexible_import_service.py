@@ -301,7 +301,12 @@ class FlexibleImportService:
         #     ImportPreviewStaging.session_id == session_id
         # ).delete()
         # self.db.commit()
-        
+
+        # Stamp a PipelineRun row immediately so this batch is discoverable in
+        # the Team view even before any preprocessing/labeling/training touches it.
+        from app.services.pipeline_run_service import get_or_create_run
+        get_or_create_run(self.db, str(batch_id), self.user_id)
+
         return {
             'success': True,
             'batch_id': str(batch_id),
@@ -478,14 +483,17 @@ class FlexibleImportService:
                 })
         
         self.db.commit()
-        
+
+        from app.services.pipeline_run_service import get_or_create_run
+        get_or_create_run(self.db, str(batch_id), self.user_id)
+
         return {
             'success': True,
             'batch_id': str(batch_id),
             'dataset_type': dataset_type,
             'statistics': stats
         }
-    
+
     def _extract_record_id(
         self,
         row_data: Dict,

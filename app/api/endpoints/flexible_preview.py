@@ -2,6 +2,8 @@
 Flexible Preview & Import API Endpoints
 Supports 100% flexible schema - NO hardcoded database structure
 """
+import logging
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, Body
 from sqlalchemy.orm import Session
 from typing import Optional, Any
@@ -12,12 +14,13 @@ import io
 from datetime import datetime
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user, require_researcher_or_admin, UserRole
+from app.api.deps import get_current_active_user, require_researcher_or_admin, require_not_clinician, UserRole
 from app.models.user import User
 from app.services.flexible_preview_service import FlexiblePreviewService
 from app.services.flexible_import_service import FlexibleImportService
 from app.services.unstructured_to_tabular_service import UnstructuredToTabularService
 from app.services.minio_service import get_minio_service
+from app.services.pipeline_run_service import append_preprocessing_step
 
 router = APIRouter()
 
@@ -55,9 +58,12 @@ async def preview_csv_upload(
     upload_dir = "/data/preview"
     os.makedirs(upload_dir, exist_ok=True)
     
-    # Save uploaded file temporarily
+    # Save uploaded file temporarily. Strip any directory components from the
+    # client-supplied filename so a crafted name (e.g. "../../etc/cron.d/x.csv")
+    # cannot escape upload_dir and write an arbitrary file (path traversal).
+    safe_filename = os.path.basename(file.filename or "upload")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    temp_filename = f"preview_{timestamp}_{file.filename}"
+    temp_filename = f"preview_{timestamp}_{safe_filename}"
     temp_path = os.path.join(upload_dir, temp_filename)
     
     try:
@@ -87,7 +93,7 @@ async def preview_csv_upload(
             minio_service = get_minio_service()
             minio_path = minio_service.client.put_object(
                 bucket_name='usm-raw-data',
-                object_name=f"session_{result['session_id']}/raw_{file.filename}",
+                object_name=f"session_{result['session_id']}/raw_{safe_filename}",
                 data=io.BytesIO(raw_bytes),
                 length=len(raw_bytes),
                 content_type='text/csv' if file.filename.endswith('.csv') else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -101,10 +107,10 @@ async def preview_csv_upload(
                 }
             )
             
-            print(f"✓ Raw data saved to MinIO: session_{result['session_id']}/raw_{file.filename}")
+            logger.warning(f"✓ Raw data saved to MinIO: session_{result['session_id']}/raw_{safe_filename}")
         
         except Exception as e:
-            print(f"⚠️  Warning: Failed to save raw data to MinIO: {str(e)}")
+            logger.warning(f"⚠️  Warning: Failed to save raw data to MinIO: {str(e)}")
             # Don't fail the request, just log the warning
         
         # Clean up temp file
@@ -114,7 +120,7 @@ async def preview_csv_upload(
             'success': True,
             **result,
             'message': 'Preview created successfully. Review and edit data before saving.',
-            'minio_raw_path': f"session_{result['session_id']}/raw_{file.filename}" if minio_path else None
+            'minio_raw_path': f"session_{result['session_id']}/raw_{safe_filename}" if minio_path else None
         }
         
     except Exception as e:
@@ -211,7 +217,7 @@ async def edit_preview_row(
 async def delete_preview_row(
     session_id: str,
     staging_id: int,
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_not_clinician),
     db: Session = Depends(get_db)
 ):
     """
@@ -254,30 +260,40 @@ async def delete_upload_session(
     Returns:
         Success confirmation with number of records deleted
     """
-    from app.models.flexible_data import ImportPreviewStaging
-    from sqlalchemy import update
+    from app.models.flexible_data import ImportPreviewStaging, FlexibleDatasetWide
+    from sqlalchemy import update, delete
     import uuid
-    
+
     try:
         # Validate session_id format
         try:
             session_uuid = uuid.UUID(session_id)
         except ValueError:
             raise HTTPException(status_code=400, detail="Invalid session ID format")
-        
+
+        # Ownership check (admins bypass, same convention as training.py) - a
+        # session_id is a guessable UUID, and until ImportPreviewStaging.user_id
+        # existed this endpoint deleted any session regardless of owner.
+        if not getattr(current_user, 'is_superuser', False):
+            staging_owner = db.query(ImportPreviewStaging.user_id).filter(
+                ImportPreviewStaging.session_id == session_uuid
+            ).limit(1).scalar()
+            saved_owner = db.query(FlexibleDatasetWide.created_by).filter(
+                FlexibleDatasetWide.import_batch_id == session_uuid
+            ).limit(1).scalar()
+            owner_id = staging_owner if staging_owner is not None else saved_owner
+            if owner_id is not None and owner_id != current_user.id:
+                raise HTTPException(status_code=403, detail="You don't have permission to delete this dataset")
+
         # Soft delete all records with this session_id (staging records)
-        # Note: ImportPreviewStaging doesn't have user_id, so we just delete by session
         result = db.execute(
             update(ImportPreviewStaging)
             .where(ImportPreviewStaging.session_id == session_uuid)
             .values(is_deleted=True)
         )
         staging_deleted = result.rowcount
-        
+
         # Also delete from saved datasets (FlexibleDatasetWide) if exists
-        from app.models.flexible_data import FlexibleDatasetWide
-        from sqlalchemy import delete
-        
         saved_result = db.execute(
             delete(FlexibleDatasetWide)
             .where(FlexibleDatasetWide.import_batch_id == session_uuid)
@@ -310,16 +326,16 @@ async def delete_upload_session(
 async def auto_fill_missing(
     session_id: str,
     strategy: str = Body('median', embed=True),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_not_clinician),
     db: Session = Depends(get_db)
 ):
     """
     Auto-fill missing values in preview
-    
+
     Args:
         session_id: Preview session UUID
         strategy: Fill strategy ('median', 'mean', 'mode', 'forward_fill')
-    
+
     Returns:
         Fill summary
     """
@@ -327,14 +343,21 @@ async def auto_fill_missing(
         session_uuid = uuid.UUID(session_id)
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid session_id format")
-    
+
     preview_service = FlexiblePreviewService(db, user_id=current_user.id)
-    
+
     try:
         result = preview_service.auto_fill_missing(
             session_id=session_uuid,
             strategy=strategy
         )
+
+        append_preprocessing_step(
+            db, session_id, "fill-missing",
+            {"strategy": strategy},
+            current_user.id
+        )
+
         return {
             'success': True,
             **result
@@ -424,10 +447,10 @@ async def save_preview_to_database(
                     }
                 )
                 
-                print(f"✓ Preprocessed data saved to MinIO: {minio_path}")
+                logger.warning(f"✓ Preprocessed data saved to MinIO: {minio_path}")
         
         except Exception as e:
-            print(f"⚠️  Warning: Failed to save to MinIO: {str(e)}")
+            logger.warning(f"⚠️  Warning: Failed to save to MinIO: {str(e)}")
             # Don't fail the request, just log the warning
         
         return {
@@ -457,7 +480,7 @@ async def direct_csv_import(
     dataset_type: str = Form(...),
     dataset_name: str = Form(...),
     dataset_source: Optional[str] = Form(None),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_not_clinician),
     db: Session = Depends(get_db)
 ):
     """
@@ -484,9 +507,11 @@ async def direct_csv_import(
     upload_dir = "/data/uploads"
     os.makedirs(upload_dir, exist_ok=True)
     
-    # Save uploaded file temporarily
+    # Save uploaded file temporarily. Strip directory components from the
+    # client-supplied filename to prevent path traversal (see upload above).
+    safe_filename = os.path.basename(file.filename or "upload")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    temp_filename = f"import_{timestamp}_{file.filename}"
+    temp_filename = f"import_{timestamp}_{safe_filename}"
     temp_path = os.path.join(upload_dir, temp_filename)
     
     try:
@@ -524,7 +549,7 @@ async def convert_unstructured_to_preview(
     validation_id: int = Body(...),
     dataset_type: str = Body(...),
     conversion_mode: str = Body("grouped"),
-    current_user: User = Depends(get_current_active_user),
+    current_user: User = Depends(require_not_clinician),
     db: Session = Depends(get_db)
 ):
     """
@@ -664,38 +689,52 @@ async def get_recent_uploads(
     limit: int = 10,
     include_staging: bool = False,
     include_saved: bool = True,
+    owner_only: bool = False,
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
     """
-    Get recent uploads across ALL users for visibility
+    Get recent uploads — across ALL users by default (unchanged, existing behavior
+    every other caller of this endpoint relies on), or scoped to just the current
+    user when owner_only=True ("My uploads", used by the Data Catalog page's toggle)
     Shows who uploaded each file with simplified display
-    
+
     Args:
         limit: Maximum number of uploads to return (default: 10 recent uploads)
         include_staging: Include files in preview (not yet saved)
         include_saved: Include saved datasets
-    
+        owner_only: If True, only return the current user's own datasets.
+            Defaults to False to preserve existing behavior for every other caller.
+
     Returns:
         List of recent uploads showing uploader name, file name, date, and record count
-        Plus total count of ALL datasets (not limited)
+        Plus total count of datasets in the selected scope (not limited)
     """
     from app.models.flexible_data import ImportPreviewStaging, FlexibleDatasetWide
     from app.models.user import User as UserModel
     from sqlalchemy import desc, func, distinct
-    
+
     uploads = []
-    
-    # Get TOTAL count of distinct datasets (for dashboard stats)
+
+    # Get TOTAL count of distinct datasets in the selected scope (for dashboard stats)
     total_datasets_count = 0
     if include_saved:
-        total_datasets_count = db.query(
+        total_count_query = db.query(
             func.count(distinct(FlexibleDatasetWide.import_batch_id))
-        ).scalar() or 0
+        )
+        if owner_only:
+            total_count_query = total_count_query.filter(
+                FlexibleDatasetWide.created_by == current_user.id
+            )
+        total_datasets_count = total_count_query.scalar() or 0
     
-    # Get staging uploads (files in preview, not yet saved)
-    # Note: ImportPreviewStaging doesn't have user_id column yet, so we track via service
-    # For now, assume all staging uploads belong to current user
+    # Get staging uploads (files in preview, not yet saved). Staging previews
+    # are unconfirmed, in-progress work - unlike saved datasets, they are never
+    # shown cross-user (no "View only" sharing at this stage), so this is
+    # always scoped to the real uploader via ImportPreviewStaging.user_id.
+    # Rows with user_id IS NULL predate that column and are intentionally
+    # excluded rather than guessed at (previously they were - incorrectly -
+    # attributed to whoever happened to be viewing).
     if include_staging:
         staging_query = db.query(
             ImportPreviewStaging.session_id,
@@ -708,7 +747,8 @@ async def get_recent_uploads(
             ).label('edited_count')
         ).filter(
             ImportPreviewStaging.is_deleted == False,
-            ImportPreviewStaging.expires_at > func.now()
+            ImportPreviewStaging.expires_at > func.now(),
+            ImportPreviewStaging.user_id == current_user.id
         ).group_by(
             ImportPreviewStaging.session_id,
             ImportPreviewStaging.dataset_name,
@@ -717,7 +757,7 @@ async def get_recent_uploads(
         ).order_by(
             desc(ImportPreviewStaging.created_at)
         ).limit(limit)
-        
+
         for row in staging_query.all():
             uploads.append({
                 'id': str(row.session_id),
@@ -732,7 +772,7 @@ async def get_recent_uploads(
                 'status': 'preview',
                 'ml_prep_status': 'not_started',
                 'is_from_preprocessing': True,
-                'is_owner': True  # Staging files belong to current user
+                'is_owner': True  # Query above already scopes to current_user.id
             })
     
     # Get saved datasets - JOIN with users table to get actual uploader
@@ -792,7 +832,12 @@ async def get_recent_uploads(
         ).outerjoin(
             UserModel,
             FlexibleDatasetWide.created_by == UserModel.id
-        ).group_by(
+        )
+        if owner_only:
+            saved_query = saved_query.filter(
+                FlexibleDatasetWide.created_by == current_user.id
+            )
+        saved_query = saved_query.group_by(
             FlexibleDatasetWide.import_batch_id,
             FlexibleDatasetWide.dataset_name,
             FlexibleDatasetWide.dataset_type,
@@ -875,9 +920,10 @@ async def get_recent_uploads(
     
     return {
         'uploads': uploads_sorted,
-        'total': total_datasets_count,  # Total count of ALL datasets (not limited)
+        'total': total_datasets_count,  # Total count of datasets in the selected scope (not limited)
         'returned': len(uploads_sorted),  # Number of uploads returned in this response
-        'limit': limit
+        'limit': limit,
+        'owner_only': owner_only
     }
 
 
@@ -959,7 +1005,7 @@ async def get_batch_eda_summary(
         analyzer = EDAAnalyzer()
         summary = analyzer.generate_summary_statistics(df)
     except Exception as e:
-        print(f"EDA analysis failed for batch {batch_id}: {e}")
+        logger.warning(f"EDA analysis failed for batch {batch_id}: {e}")
         raise HTTPException(status_code=500, detail=f"EDA analysis failed: {str(e)}")
 
     # Compute top correlations from numeric columns
@@ -983,7 +1029,7 @@ async def get_batch_eda_summary(
                         })
             top_correlations = sorted(signed, key=lambda x: abs(x['correlation']), reverse=True)[:10]
     except Exception as e:
-        print(f"[EDA] Correlation computation failed for batch {batch_id}: {e}")
+        logger.warning(f"[EDA] Correlation computation failed for batch {batch_id}: {e}")
         # Correlations are optional; skip on error
 
     # Compute histogram bins (10 bins per numeric column) for distribution charts

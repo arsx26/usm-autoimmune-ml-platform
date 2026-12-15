@@ -30,7 +30,8 @@ import {
   X,
   HelpCircle,
   Sparkles,
-  Loader2
+  Loader2,
+  GitFork
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
 import RuleBasedLabelingWorkflow from '../components/RuleBasedLabelingWorkflow';
@@ -231,6 +232,10 @@ export default function DataPreparationPage() {
   const [activeTab, setActiveTab] = useState(initialTab);
   const [selectedBatch, setSelectedBatch] = useState(preselectedBatch || null);
   const [labelingStats, setLabelingStats] = useState(null);
+  // Batch-freezing (Phase 3): lock state for the selected batch
+  // { frozen, model_count, model_names, promoted, monitoring }
+  const [batchLock, setBatchLock] = useState(null);
+  const [freezeActionBusy, setFreezeActionBusy] = useState(false);
   const [validationResults, setValidationResults] = useState(null);
   const [loading, setLoading] = useState(false);
   
@@ -599,6 +604,71 @@ export default function DataPreparationPage() {
     }
   };
 
+  // Batch-freezing (Phase 3) -------------------------------------------------
+  // When a mutation is refused because the batch is frozen, the backend returns
+  // HTTP 409 with detail {error:"batch_frozen", message, model_names, ...}.
+  // Surface that readable message (and refresh the lock banner) instead of a
+  // generic failure.
+  const freezeDetail = (error) => {
+    const d = error?.response?.data?.detail;
+    if (d && typeof d === 'object' && d.error === 'batch_frozen') return d;
+    return null;
+  };
+  const handleFrozenError = (error) => {
+    const d = freezeDetail(error);
+    if (!d) return false;
+    setBatchLock((prev) => ({
+      ...(prev || {}),
+      frozen: true,
+      model_count: d.model_count,
+      model_names: d.model_names,
+      promoted: d.promoted,
+    }));
+    alert(`This dataset is frozen.\n\n${d.message}`);
+    return true;
+  };
+
+  const handleForkBatch = async () => {
+    if (!selectedBatch?.id || freezeActionBusy) return;
+    setFreezeActionBusy(true);
+    try {
+      const res = await pipelineRunAPI.fork(selectedBatch.id);
+      const newBatchId = res.batch_id;
+      showToast(
+        'success',
+        `Forked to an editable copy${newBatchId ? ` (${String(newBatchId).slice(0, 8)}…)` : ''} with ${res.row_count ?? ''} records. Opening it now.`
+      );
+      // Switch the workflow to the new, unfrozen copy.
+      setSelectedBatch({ id: newBatchId, name: `${selectedBatch.name} (forked)` });
+      setBatchLock({ frozen: false, model_count: 0, model_names: [], promoted: false, monitoring: false });
+    } catch (error) {
+      console.error('Fork failed:', error);
+      const d = error.response?.data?.detail;
+      alert(`Could not fork this dataset: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
+    } finally {
+      setFreezeActionBusy(false);
+    }
+  };
+
+  const handleStartMonitoring = async () => {
+    if (!selectedBatch?.id || freezeActionBusy) return;
+    setFreezeActionBusy(true);
+    try {
+      const res = await pipelineRunAPI.startMonitoring(selectedBatch.id);
+      setBatchLock((prev) => ({ ...(prev || {}), monitoring: true }));
+      showToast(
+        'success',
+        `Monitoring started — a baseline of ${res.row_count} records was recorded. Clinicians will now see "unchanged since monitoring began" for this data.`
+      );
+    } catch (error) {
+      console.error('Start-monitoring failed:', error);
+      const d = error.response?.data?.detail;
+      alert(`Could not start monitoring: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
+    } finally {
+      setFreezeActionBusy(false);
+    }
+  };
+
   // Assign label to individual record
   const assignIndividualLabel = async (recordId, label) => {
     setLabelingInProgress(true);
@@ -612,7 +682,7 @@ export default function DataPreparationPage() {
       alert(`✓ Label "${label}" assigned successfully!`);
     } catch (error) {
       console.error('Failed to assign label:', error);
-      alert(`Failed to assign label: ${error.message || 'Unknown error'}`);
+      if (!handleFrozenError(error)) alert(`Failed to assign label: ${error.message || 'Unknown error'}`);
     } finally {
       setLabelingInProgress(false);
     }
@@ -642,7 +712,7 @@ export default function DataPreparationPage() {
       setSelectedLabel('');
     } catch (error) {
       console.error('Failed to bulk assign labels:', error);
-      alert(`Failed to assign labels: ${error.message || 'Unknown error'}`);
+      if (!handleFrozenError(error)) alert(`Failed to assign labels: ${error.message || 'Unknown error'}`);
     } finally {
       setLabelingInProgress(false);
     }
@@ -699,10 +769,14 @@ export default function DataPreparationPage() {
       );
     } catch (error) {
       console.error('Auto-labeling failed:', error);
-      
+
+      // Frozen batch takes precedence over the column-not-found heuristics.
+      // (The finally block below resets labelingInProgress.)
+      if (handleFrozenError(error)) return;
+
       // Show detailed error message
       let errorMessage = error.message || 'Unknown error';
-      
+
       // Check if error is about column not found
       if (errorMessage.includes('Not Found') || errorMessage.includes('not found') || errorMessage.includes('Available fields')) {
         errorMessage = (
@@ -765,9 +839,17 @@ export default function DataPreparationPage() {
   useEffect(() => {
     if (!selectedBatch?.id) return;
     let cancelled = false;
+    setBatchLock(null);
+    // Freeze-on-train lock — fetched independently of the PipelineRun row, since
+    // a source batch that produced models often has no run row (and thus 404s
+    // on the assemble endpoint below).
+    pipelineRunAPI.getLock(selectedBatch.id)
+      .then((lock) => { if (!cancelled && lock) setBatchLock(lock); })
+      .catch(() => { /* lock is best-effort; absence just hides the banner */ });
     pipelineRunAPI.get(selectedBatch.id)
       .then((run) => {
         if (cancelled) return;
+        if (run.lock) setBatchLock(run.lock);
         if (run.target_config) {
           if (run.target_config.target_column) {
             setTargetColumn(run.target_config.target_column);
@@ -1469,6 +1551,58 @@ export default function DataPreparationPage() {
               <div className="flex items-center gap-2 px-4 py-2.5 mb-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
                 Forked from {forkedFrom.ownerName || 'another researcher'}'s batch "{forkedFrom.datasetLabel || 'Dataset'}"
                 {forkedFrom.createdAt ? `, uploaded ${new Date(forkedFrom.createdAt).toLocaleDateString()}` : ''}.
+              </div>
+            )}
+
+            {/* Batch-freezing (Phase 3): frozen banner + Fork / Start-monitoring */}
+            {selectedBatch && batchLock?.frozen && (
+              <div className="mb-4 rounded-xl bg-amber-50 border border-amber-200 px-4 py-3">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 shrink-0 rounded-lg bg-amber-100 flex items-center justify-center">
+                    <Lock className="w-4 h-4 text-amber-700" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-sm font-semibold text-amber-900">This dataset is frozen</span>
+                      {batchLock.promoted && (
+                        <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-purple-100 text-purple-700 border border-purple-200">
+                          In clinical use
+                        </span>
+                      )}
+                      {batchLock.monitoring && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-md bg-sky-100 text-sky-700 border border-sky-200">
+                          <Eye className="w-3 h-3" /> Monitoring on
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                      {batchLock.model_count} model{batchLock.model_count === 1 ? '' : 's'} were trained on this data
+                      {batchLock.model_names?.length ? ` (${batchLock.model_names.slice(0, 4).join(', ')}${batchLock.model_names.length > 4 ? '…' : ''})` : ''}.
+                      Changing its records in place would make those models impossible to reproduce. Fork it to make edits on an editable copy.
+                    </p>
+                    <div className="flex items-center gap-2 mt-2.5">
+                      <button
+                        onClick={handleForkBatch}
+                        disabled={freezeActionBusy}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-purple-primary text-white hover:shadow-md transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {freezeActionBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitFork className="w-3.5 h-3.5" />}
+                        Fork to edit
+                      </button>
+                      {!batchLock.monitoring && (
+                        <button
+                          onClick={handleStartMonitoring}
+                          disabled={freezeActionBusy}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-white border border-amber-300 text-amber-800 hover:bg-amber-100 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                          title="Record a baseline of this data so clinicians can see whether it changes later"
+                        >
+                          {freezeActionBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Eye className="w-3.5 h-3.5" />}
+                          Start monitoring
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
 

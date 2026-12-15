@@ -1,17 +1,17 @@
 /**
- * ModelingStepsNav — horizontal tab bar for Modeling pages, styled to match the
- * boxed stepper on the Data Preparation page (rounded icon tiles, title +
- * "Step N" subtitle, connector lines between steps).
+ * ModelingStepsNav — horizontal step tabs for the Modeling pages, styled to match
+ * the Data Preparation workflow stepper exactly (same underline tabs, numbered
+ * w-5 h-5 circle + w-4 h-4 icon + text-sm label, same 0.75 page zoom).
  * Shows: Training Jobs → Registry → Comparison → Explainability
  */
 import { useNavigate, useLocation } from 'react-router-dom';
 import { Zap, Layers, BarChart3, Eye } from 'lucide-react';
 
 const STEPS = [
-  { label: 'Training Jobs', path: '/training',         icon: Zap      },
-  { label: 'Registry',      path: '/models',           icon: Layers   },
-  { label: 'Comparison',    path: '/model-comparison', icon: BarChart3 },
-  { label: 'Explainability',path: '/explainability',   icon: Eye      },
+  { label: 'Training Jobs',  path: '/training',         icon: Zap      },
+  { label: 'Registry',       path: '/models',           icon: Layers   },
+  { label: 'Comparison',     path: '/model-comparison', icon: BarChart3 },
+  { label: 'Explainability', path: '/explainability',   icon: Eye      },
 ];
 
 export default function ModelingStepsNav() {
@@ -20,46 +20,36 @@ export default function ModelingStepsNav() {
   const currentIdx = STEPS.findIndex((step) => pathname.startsWith(step.path));
 
   return (
-    <div className="px-6 pt-4 pb-2" style={{ zoom: 0.78 }}>
-      <div className="bg-white rounded-xl py-3 px-5 border border-gray-200 shadow-sm">
-        <div className="flex items-center justify-between">
+    <div className="bg-white/60 backdrop-blur-sm border-b border-white/40" style={{ zoom: 0.75 }}>
+      <div className="px-6 py-5">
+        <div className="flex items-center gap-2 border-b border-white/40">
           {STEPS.map((step, idx) => {
             const Icon = step.icon;
             const isActive = idx === currentIdx;
             const isPast = idx < currentIdx;
 
             return (
-              <div key={step.path} className="flex items-center flex-1">
-                <button
-                  onClick={() => navigate(step.path)}
-                  className="flex items-center gap-2.5 text-left"
-                >
-                  <div className={`flex items-center justify-center w-8 h-8 rounded-lg transition-all ${
-                    isActive ? 'bg-[#1a0a2e] text-white' :
-                    isPast ? 'bg-gray-100 text-gray-700' :
-                    'bg-gray-50 text-gray-400'
+              <button
+                key={step.path}
+                onClick={() => navigate(step.path)}
+                className={`px-4 py-2.5 text-sm font-medium border-b-2 transition-colors ${
+                  isActive
+                    ? 'border-purple-primary text-purple-primary'
+                    : 'border-transparent text-gray-muted hover:text-black-text'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className={`text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold transition-all ${
+                    isPast ? 'bg-green-600 text-white' :
+                    isActive ? 'bg-purple-primary text-white' :
+                    'bg-gray-200 text-gray-700'
                   }`}>
-                    <Icon className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <p className={`text-sm font-semibold leading-tight ${
-                      isActive ? 'text-[#1a0a2e]' :
-                      isPast ? 'text-gray-700' :
-                      'text-gray-500'
-                    }`}>
-                      {step.label}
-                    </p>
-                    <p className="text-xs text-gray-500 leading-tight">Step {idx + 1}</p>
-                  </div>
-                </button>
-                {idx < STEPS.length - 1 && (
-                  <div className="flex-1 mx-4">
-                    <div className={`h-[2px] rounded-full transition-all ${
-                      idx < currentIdx ? 'bg-gray-300' : 'bg-gray-200'
-                    }`} />
-                  </div>
-                )}
-              </div>
+                    {idx + 1}
+                  </span>
+                  <Icon className="w-4 h-4" />
+                  {step.label}
+                </div>
+              </button>
             );
           })}
         </div>

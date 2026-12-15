@@ -35,14 +35,12 @@ export default function DashboardPage() {
     totalRecords: 0,
     modelsDeployed: 0,
     trainingJobs: 0,
-    experimentsRunning: 0,
-    pipelinesActive: 0,
     labeledRecords: 0,
     unlabeledRecords: 0,
     totalUsers: 0,
     totalPatients: 0,
-    dataQualityIssues: 0,    // Dynamic data quality issues count
-    dataQualityMissingPct: 0 // Dynamic missing values percentage
+    dataQualityIssues: 0,    // records awaiting labels (real count)
+    dataQualityLabeledPct: 0 // % of records labeled (real)
   });
 
   const [alerts, setAlerts] = useState([]);
@@ -74,7 +72,6 @@ export default function DashboardPage() {
     try {
       // Load user data
       const userData = await authAPI.getCurrentUser();
-      console.log('[Dashboard] Current user:', userData);
       setUser(userData);
       
       // Load dashboard statistics
@@ -87,17 +84,13 @@ export default function DashboardPage() {
       const currentUsername = userData?.username;
       const isSuperuser = userData?.is_superuser;
       
-      console.log('[Dashboard] User filter:', { currentUserId, currentUsername, isSuperuser });
       
       // Process uploads data (filter by user unless superuser)
       const uploadsData = dashboardData.uploads;
-      console.log('[Dashboard] Total uploads:', uploadsData.uploads?.length);
-      console.log('[Dashboard] Sample upload FULL:', JSON.stringify(uploadsData.uploads?.[0], null, 2));
       
       const userUploads = isSuperuser ? uploadsData.uploads : (uploadsData.uploads || []).filter(u => {
         // Use backend's is_owner field if available (most reliable)
         if (u.is_owner !== undefined) {
-          console.log('[Dashboard] Using is_owner field:', u.is_owner, 'for', u.file_name?.substring(0, 30));
           return u.is_owner === true;
         }
         
@@ -114,23 +107,9 @@ export default function DashboardPage() {
         
         const match = userIdMatch || usernameMatch;
         
-        if (!match) {
-          console.log('[Dashboard] Upload filtered out:', { 
-            uploadId: u.id?.substring(0, 8),
-            fileName: u.file_name?.substring(0, 30),
-            uploadedBy: u.uploaded_by, 
-            userId: u.user_id,
-            uploadedById: u.uploaded_by_id,
-            currentUsername,
-            currentUserId,
-            isOwner: u.is_owner,
-            reason: 'no match'
-          });
-        }
         return match;
       });
       
-      console.log('[Dashboard] User uploads count:', userUploads.length);
       const totalDatasets = userUploads.length;
       const totalRecordsFromUploads = userUploads.reduce((sum, upload) => {
         return sum + (upload.row_count || 0);
@@ -140,7 +119,9 @@ export default function DashboardPage() {
       const labelingData = dashboardData.labeling;
       const labeledCount = labelingData.labeled_count || 0;
       const unlabeledCount = labelingData.unlabeled_count || 0;
-      const totalRecords = labelingData.total || totalRecordsFromUploads;
+      // API field is total_records (not total); the old key was always undefined,
+      // so the denominator silently fell back to the uploads row-count sum.
+      const totalRecords = labelingData.total_records || labelingData.total || totalRecordsFromUploads;
       
       // Process platform data
       const platformData = dashboardData.platform;
@@ -151,17 +132,24 @@ export default function DashboardPage() {
       // current user (admins see all); the response has no user_id/username field
       // to re-filter on here.
       const modelsData = dashboardData.models;
-      const totalModels = (modelsData.models || []).length;
+      const userModels = modelsData.models || [];
+      const totalModels = userModels.length;
       
       // Process training data (filter by user unless superuser)
       const trainingData = dashboardData.training;
       const userJobs = isSuperuser ? trainingData.jobs : (trainingData.jobs || []).filter(j => 
         String(j.user_id) === String(currentUserId) || j.username === currentUsername
       );
-      const runningJobs = userJobs.filter(job => 
-        job.status === 'running' || job.status === 'queued'
-      ).length || 0;
-      
+      // "Currently training" must mean genuinely-active jobs, not orphans. Many
+      // jobs get stuck in 'running' for days/months (no heartbeat), so a raw
+      // status count is misleading — require the job to have started recently.
+      const DAY_MS = 24 * 60 * 60 * 1000;
+      const runningJobs = userJobs.filter(job => {
+        if (job.status !== 'running' && job.status !== 'queued') return false;
+        const started = new Date(job.created_at || job.started_at || 0).getTime();
+        return started > 0 && (Date.now() - started) < DAY_MS;
+      }).length;
+
       // Update stats
       setStats(prev => ({
         ...prev,
@@ -172,9 +160,7 @@ export default function DashboardPage() {
         totalUsers,
         totalPatients,
         modelsDeployed: totalModels,
-        trainingJobs: runningJobs,
-        experimentsRunning: Math.floor(totalDatasets * 0.2), // Estimate
-        pipelinesActive: Math.floor(totalDatasets * 0.3)     // Estimate
+        trainingJobs: runningJobs
       }));
       
       // Generate alerts from data
@@ -210,34 +196,80 @@ export default function DashboardPage() {
       // ========================================
       // FETCH MODEL PERFORMANCE DATA
       // ========================================
+      // Shared across the performance + feature-importance panels so both
+      // describe the same model.
+      let showcaseModelId = null;
+      // The model registry (/ml/models/list, already in userModels) carries the
+      // REAL per-model test metrics (test_accuracy/precision/f1) and feature_count.
+      // The training-history jobs do not, which is why the panel used to show
+      // Accuracy/Precision/F1 as N/A. Source everything from userModels instead.
       try {
-        // Get latest completed training jobs for performance metrics (user-filtered)
-        const completedJobs = userJobs.filter(job => 
-          job.status === 'completed' && job.oof_auc
-        ) || [];
-        
-        if (completedJobs.length > 0) {
-          // Sort by completion date, most recent first
-          completedJobs.sort((a, b) => 
-            new Date(b.completed_at) - new Date(a.completed_at)
-          );
-          
-          const latestJob = completedJobs[0];
-          const latestMetrics = latestJob.metrics || {};
-          
+        const scored = (userModels || []).filter(m => m.oof_auc != null || m.test_auc != null);
+
+        if (scored.length > 0) {
+          // Pick ONE coherent showcase model so the headline, the metric tiles
+          // and the feature-importance panel all describe the same model.
+          // Prefer promoted (in clinical use) and multi-feature models over a
+          // degenerate 1-feature experiment that just happens to be newest.
+          // Deprioritise ensembles: a stacking model's "features" are its base
+          // models, so it would make the "Top predictive biomarkers" panel list
+          // model names (xgboost, random_forest…) instead of actual biomarkers.
+          const isEnsemble = (m) =>
+            Boolean(m.meta_learner_type) ||
+            (m.model_name || '').includes('ensemble') ||
+            (Array.isArray(m.base_model_ids) && m.base_model_ids.length > 0);
+          const rank = (m) =>
+            (m.is_promoted ? 1000 : 0) +
+            ((m.feature_count || 0) > 1 ? 100 : 0) -
+            (isEnsemble(m) ? 400 : 0);
+          const showcase = [...scored].sort((a, b) => {
+            const r = rank(b) - rank(a);
+            if (r !== 0) return r;
+            const t = new Date(b.trained_at || 0) - new Date(a.trained_at || 0);
+            if (t !== 0) return t;
+            return (b.oof_auc || 0) - (a.oof_auc || 0);
+          })[0];
+
+          const pct = (v) => (v != null ? parseFloat((v * 100).toFixed(2)) : null);
+
+          // Per-run trend: recent scored models, newest first (panel reverses it)
+          const abbr = (name) => {
+            const map = {
+              logistic_regression: 'LogReg', random_forest: 'RF', xgboost: 'XGB',
+              ensemble: 'Ens', lightgbm: 'LGBM', decision_tree: 'Tree',
+              gradient_boosting: 'GBM', svm: 'SVM', knn: 'kNN'
+            };
+            return map[name] || (name ? name.slice(0, 6) : 'Model');
+          };
+          const seenAbbr = {};
+          const trend = [...scored]
+            .sort((a, b) => new Date(b.trained_at || 0) - new Date(a.trained_at || 0))
+            .slice(0, 6);
+
           setModelPerformance({
-            accuracy: parseFloat(((latestMetrics.accuracy || latestJob.oof_auc || 0) * 100).toFixed(2)),
-            rocAuc: latestJob.oof_auc || 0,
-            precision: parseFloat(((latestMetrics.precision || 0) * 100).toFixed(2)),
-            f1Score: parseFloat(((latestMetrics.f1_score || 0) * 100).toFixed(2)),
-            bestModelName: latestJob.model_name || latestJob.job_type?.replace('_', ' ') || 'Best model',
-            runs: completedJobs.slice(0, 3).map((job, idx) => ({
-              id: `#${job.id || idx + 101}`,
-              model: job.model_name || job.job_type?.replace('_', ' ') || 'Model',
-              accuracy: ((job.oof_auc || 0) * 100).toFixed(1),
-              status: job.status === 'completed' ? 'Ready' : 'Failed'
-            }))
+            accuracy: pct(showcase.test_accuracy),
+            rocAuc: showcase.oof_auc ?? showcase.test_auc ?? 0,
+            precision: pct(showcase.test_precision),
+            f1Score: pct(showcase.test_f1),
+            bestModelName: showcase.model_name || 'Model',
+            showcaseModelId: showcase.model_id,
+            featureCount: showcase.feature_count ?? null,
+            runs: trend.map((m) => {
+              const base = abbr(m.model_name);
+              seenAbbr[base] = (seenAbbr[base] || 0) + 1;
+              const label = seenAbbr[base] > 1 ? `${base} ${seenAbbr[base]}` : base;
+              return {
+                id: label,                       // short, unique x-axis label
+                model: m.model_name || 'Model',  // full name for the tooltip
+                accuracy: ((m.oof_auc ?? m.test_auc ?? 0) * 100).toFixed(1),
+                status: 'Ready'
+              };
+            })
           });
+
+          // Remember which model the panel is describing, so feature importance
+          // below pulls from the SAME model (not an unrelated newest one).
+          showcaseModelId = showcase.model_id;
         }
       } catch (err) {
         console.error('Error loading model performance:', err);
@@ -247,11 +279,14 @@ export default function DashboardPage() {
       // FETCH FEATURE IMPORTANCE
       // ========================================
       try {
-        // Get latest model for feature importance (use filtered userModels)
-        if (userModels && userModels.length > 0) {
-          const latestModel = userModels[0];
-          const importanceData = await explainabilityAPI.getGlobalFeatureImportance(latestModel.model_id || latestModel.id);
-          
+        // Describe the SAME model the performance panel shows (the showcase),
+        // not just userModels[0] — which is often a degenerate 1-feature
+        // experiment that renders as a single lonely bar.
+        const fiModelId = showcaseModelId
+          || (userModels && userModels[0] && (userModels[0].model_id || userModels[0].id));
+        if (fiModelId) {
+          const importanceData = await explainabilityAPI.getGlobalFeatureImportance(fiModelId);
+
           if (importanceData.feature_importance?.length) {
             // Use importance_pct (always a 0-100 share of the ranked set) rather
             // than the raw importance value, since coef_-based models (e.g.
@@ -259,7 +294,7 @@ export default function DashboardPage() {
             // models are — this keeps the dashboard bar chart math sane
             // regardless of which model type produced it.
             const topFeatures = importanceData.feature_importance
-              .slice(0, 4)
+              .slice(0, 6)
               .map(f => ({
                 name: f.feature || f.name,
                 score: (f.importance_pct / 100).toFixed(3),
@@ -269,7 +304,8 @@ export default function DashboardPage() {
             setFeatureImportance(topFeatures);
             setFeatureImportanceMeta({
               modelName: importanceData.model_name,
-              trainedAt: importanceData.trained_at
+              trainedAt: importanceData.trained_at,
+              featureCount: importanceData.feature_importance.length
             });
           }
         }
@@ -285,34 +321,33 @@ export default function DashboardPage() {
       // ========================================
       try {
         const totalRecordCount = totalRecords || 0;
-        const missingCount = unlabeledCount || 0;
-        const missingPct = totalRecordCount > 0 && missingCount > 0 ? (missingCount / totalRecordCount) * 100 : 0;
-        
-        // Calculate data quality issues count (missing + estimated outliers)
-        const estimatedOutliers = Math.floor(totalRecordCount * 0.05); // Estimate 5% outliers
-        const qualityIssuesCount = missingCount + estimatedOutliers;
-        
-        // Calculate class imbalance from labeling data
-        const labeledPct = totalRecordCount > 0 ? (labeledCount / totalRecordCount) * 100 : 50;
-        const unlabeledPct = 100 - labeledPct;
-        
-        // Update stats with data quality metrics
+        // The only data-quality signal we can measure honestly here is labeling
+        // completeness. We do NOT estimate outliers/missing cells (there's no
+        // detector behind it) — fabricated numbers have no place on a clinical
+        // research dashboard.
+        const unlabeled = unlabeledCount || 0;
+        const labeledPct = totalRecordCount > 0 ? (labeledCount / totalRecordCount) * 100 : 0;
+        const unlabeledPct = totalRecordCount > 0 ? 100 - labeledPct : 0;
+
+        // Update stats with data quality metrics (real counts only)
         setStats(prev => ({
           ...prev,
-          dataQualityIssues: qualityIssuesCount,
-          dataQualityMissingPct: missingPct
+          dataQualityIssues: unlabeled,       // records awaiting labels
+          dataQualityLabeledPct: labeledPct   // % of records labeled
         }));
-        
+
         setDataQuality({
-          missingPercent: missingPct,
-          classImbalance: { 
-            hospital_a: Math.round(labeledPct), 
-            hospital_b: Math.round(unlabeledPct) 
+          missingPercent: unlabeledPct,
+          classImbalance: {
+            hospital_a: Math.round(labeledPct),
+            hospital_b: Math.round(unlabeledPct)
           },
-          outliers: estimatedOutliers,
-          dataSources: { 
-            count: uploadsData.uploads?.length || 0, 
-            distribution: `${Math.round(labeledPct)}%` 
+          outliers: 0,
+          dataSources: {
+            // Scope to the current user's datasets, same as the "Datasets
+            // Ingested" card — the two must never disagree.
+            count: totalDatasets,
+            distribution: `${Math.round(labeledPct)}%`
           }
         });
       } catch (err) {
@@ -433,8 +468,7 @@ export default function DashboardPage() {
       if (diffDays < 7) return `${diffDays}d ago`;
       return date.toLocaleDateString();
     } catch (e) {
-      return 'Unknown'
-      setLoading(false);
+      return 'Unknown';
     }
   };
 
@@ -595,9 +629,9 @@ export default function DashboardPage() {
             />
           </motion.div>
           <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
-            <DataQualityCard 
+            <DataQualityCard
               issues={stats.dataQualityIssues}
-              missingPercent={stats.dataQualityMissingPct}
+              labeledPct={stats.dataQualityLabeledPct}
             />
           </motion.div>
           <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
@@ -872,8 +906,16 @@ function RecentPredictionsPanel({ navigate }) {
     );
   }
 
-  if (predictions.length === 0) {
-    return null; // Don't show panel if no predictions
+  // Only show predictions we can actually attribute. Right now the backend
+  // doesn't persist model_id / dataset / target on batch predictions, so these
+  // rows carry no meaningful content ("unknown" model, 109 predictions, nothing
+  // else). Hide the panel entirely until that provenance is recorded, rather
+  // than show a row of empty cards.
+  const meaningfulPredictions = predictions.filter(
+    (p) => p.model_id || (p.model_name && p.model_name !== 'unknown')
+  );
+  if (meaningfulPredictions.length === 0) {
+    return null;
   }
 
   const formatDate = (dateString) => {
@@ -914,7 +956,7 @@ function RecentPredictionsPanel({ navigate }) {
       </div>
       
       <div className="grid grid-cols-5 gap-3">
-        {predictions.slice(0, 5).map((prediction, idx) => {
+        {meaningfulPredictions.slice(0, 5).map((prediction, idx) => {
           const colorClasses = [
             { bg: 'bg-purple-50', icon: 'text-purple-600', iconBg: 'bg-purple-100' },
             { bg: 'bg-blue-50', icon: 'text-blue-600', iconBg: 'bg-blue-100' },
@@ -934,7 +976,11 @@ function RecentPredictionsPanel({ navigate }) {
                 <Brain className={`w-4 h-4 ${colors.icon}`} />
               </div>
               <div className="flex-1 min-w-0">
-                <div className="text-xs font-medium text-gray-900 truncate">{prediction.model_name}</div>
+                <div className="text-xs font-medium text-gray-900 truncate">
+                  {prediction.model_name && prediction.model_name !== 'unknown'
+                    ? prediction.model_name
+                    : 'Prediction run'}
+                </div>
                 <div className="text-xs text-gray-600 truncate">{prediction.total_predictions} predictions</div>
                 <div className="text-xs text-gray-400 mt-1">{formatDate(prediction.predicted_at)}</div>
               </div>

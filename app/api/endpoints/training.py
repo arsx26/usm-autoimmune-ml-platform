@@ -3,6 +3,7 @@ ML Training API Endpoints
 FastAPI routes for training ML models
 """
 from fastapi import APIRouter, Depends, HTTPException, BackgroundTasks, status, Query
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 from app.core.config import settings as _cfg_settings
@@ -19,6 +20,7 @@ from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.services.minio_service import MinIOService
 from app.models.user import User
 from app.models.training_job import TrainingJob, JobType, JobStatus
+from app.services.pipeline_run_service import get_or_create_run, set_training_job
 from app.schemas.training import (
     DatasetGenerationRequest, DatasetGenerationResponse,
     FeatureSelectionRequest, FeatureSelectionResponse,
@@ -29,7 +31,8 @@ from app.schemas.training import (
     ModelListResponse, TrainedModelInfo, ModelPromotionResponse,
     ModelEvaluationRequest, ModelEvaluationResponse,
     ModelComparisonRequest, ModelComparisonResponse,
-    TrainingHistoryResponse, TrainingHistoryItem
+    TrainingHistoryResponse, TrainingHistoryItem,
+    ModelName,
 )
 
 logger = logging.getLogger(__name__)
@@ -167,7 +170,7 @@ def load_oof_predictions_from_minio(minio_path: str) -> Optional[np.ndarray]:
         return None
 
 
-def create_job_db(db: Session, job_type: str, user_id: int, params: dict, model_name: str = None, dataset_id: str = None) -> str:
+def create_job_db(db: Session, job_type: str, user_id: int, params: dict, model_name: str = None, dataset_id: str = None, forked_from_job_id: str = None) -> str:
     """
     Create a new training job in PostgreSQL
     
@@ -201,6 +204,7 @@ def create_job_db(db: Session, job_type: str, user_id: int, params: dict, model_
         params=params,
         model_name=model_name,
         dataset_id=dataset_id,
+        forked_from_job_id=forked_from_job_id,
         created_at=datetime.utcnow()
     )
     
@@ -474,10 +478,30 @@ async def run_dataset_generation(job_id: str, params: dict, db: Session):
             except Exception:
                 pass  # non-fatal, defaults will fall back to MinIO
 
+        # ------------------------------------------------------------------
+        # Batch-freezing Phase 1 (freeze-on-train): capture a content
+        # fingerprint of the source batch so later drift is detectable.
+        # Non-fatal: a failure here must never fail dataset generation.
+        # ------------------------------------------------------------------
+        _source_fingerprint = None
+        try:
+            from app.services.batch_fingerprint import compute_batch_fingerprint
+            _fp = compute_batch_fingerprint(db, params['batch_id'])
+            if _fp:
+                _fp['captured_at_train'] = True
+                _source_fingerprint = _fp
+                logger.info(
+                    "Batch fingerprint captured for %s: %s rows, %s",
+                    params['batch_id'], _fp['row_count'], _fp['fingerprint'][:12]
+                )
+        except Exception as e:
+            logger.warning("Batch fingerprint capture failed (non-fatal): %s", e)
+
         db_result = {
             'minio_path': serializable_result.get('minio_path'),
             'feature_names': _feat_names,
             'feature_medians': _feature_medians,
+            'source_fingerprint': _source_fingerprint,
             'metadata': sanitize_for_json(serializable_result.get('metadata', {}))
         }
         update_job_status_db(
@@ -1360,7 +1384,9 @@ async def prepare_training_dataset(
     )
     
     logger.info(f"Dataset generation job {job_id} queued by user {current_user.email} - stored in PostgreSQL")
-    
+
+    get_or_create_run(db, request.batch_id, current_user.id)
+
     return DatasetGenerationResponse(
         job_id=job_id,
         status=TrainingStatus.QUEUED,
@@ -1395,17 +1421,23 @@ async def train_base_model(
         user_id=current_user.id,
         params=request.dict(),
         model_name=request.model_name.value,
-        dataset_id=request.dataset_id
+        dataset_id=request.dataset_id,
+        forked_from_job_id=request.forked_from_job_id
     )
-    
+
     background_tasks.add_task(
         run_base_model_training,
         job_id=job_id,
         params=request.dict(),
         db=db
     )
-    
+
     logger.info(f"Base model training job {job_id} ({request.model_name}) queued - stored in PostgreSQL")
+
+    dataset_job = get_job_from_db(db, request.dataset_id)
+    real_batch_id = dataset_job.get('dataset_id') if dataset_job else None
+    if real_batch_id:
+        set_training_job(db, real_batch_id, job_id, current_user.id)
     
     return BaseModelTrainingResponse(
         job_id=job_id,
@@ -1441,7 +1473,8 @@ async def train_ensemble(
         user_id=current_user.id,
         params=request.dict(),
         model_name='ensemble',
-        dataset_id=request.dataset_id
+        dataset_id=request.dataset_id,
+        forked_from_job_id=request.forked_from_job_id
     )
 
     # Schedule background task
@@ -1453,6 +1486,11 @@ async def train_ensemble(
     )
 
     logger.info(f"Ensemble training job {job_id} queued by user {current_user.email}")
+
+    dataset_job = get_job_from_db(db, request.dataset_id)
+    real_batch_id = dataset_job.get('dataset_id') if dataset_job else None
+    if real_batch_id:
+        set_training_job(db, real_batch_id, job_id, current_user.id)
 
     return EnsembleTrainingResponse(
         job_id=job_id,
@@ -1621,6 +1659,8 @@ async def train_full_pipeline(
 
     logger.info(f"Full pipeline job {job_id} queued by user {current_user.email} for batch {request.batch_id}")
 
+    set_training_job(db, request.batch_id, job_id, current_user.id)
+
     return FullPipelineTrainingResponse(
         job_id=job_id,
         status=TrainingStatus.QUEUED,
@@ -1776,16 +1816,21 @@ async def get_feature_defaults(
 async def list_trained_models(
     model_type: Optional[str] = None,
     limit: int = 1000,
+    scope: str = "mine",
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
     """
     List all trained models from database
-    
+
     Args:
         model_type: Filter by model type ('base_model' or 'ensemble')
         limit: Maximum number of models to return (default: 1000)
-    
+        scope: 'mine' (default, unchanged behavior) or 'all' - lets any
+            researcher browse every researcher's completed models, for
+            cross-researcher continuation (viewing/forking someone else's
+            model). Superusers already saw everyone regardless of this param.
+
     Returns:
         List of trained models with metadata
     """
@@ -1808,8 +1853,9 @@ async def list_trained_models(
             ]))
         
         # Sort by completion time (newest first) and limit
-        # Scope to current user (admins see all)
-        if not getattr(current_user, 'is_admin', False):
+        # Scope to current user unless explicitly browsing everyone's
+        # (admins/superusers always see all, regardless of `scope`)
+        if not getattr(current_user, 'is_superuser', False) and scope != "all":
             query = query.filter(TrainingJob.user_id == current_user.id)
         db_jobs = query.order_by(TrainingJob.completed_at.desc()).limit(limit).all()
         
@@ -1880,7 +1926,12 @@ async def list_trained_models(
                     in_ensemble=(model_type_str == 'ensemble'),
                     meta_learner_type=result.get('meta_learner_type') if model_type_str == 'ensemble' else None,
                     is_promoted=bool(job.is_promoted),
-                    promoted_at=job.promoted_at
+                    promoted_at=job.promoted_at,
+                    user_id=job.user_id,
+                    username=job.user.username if job.user else None,
+                    user_full_name=job.user.full_name if job.user else None,
+                    forked_from_job_id=job.forked_from_job_id,
+                    dataset_id=(result.get('batch_id') if result.get('batch_id') not in (None, 'unknown') else job.dataset_id)
                 )
                 models.append(model_info)
             except Exception as e:
@@ -1900,12 +1951,47 @@ async def list_trained_models(
         )
 
 
+@router.get("/jobs/{job_id}/fork-prefill")
+async def fork_prefill(
+    job_id: str,
+    current_user: User = Depends(require_researcher_or_admin),
+    db: Session = Depends(get_db)
+):
+    """
+    Settings to pre-fill the Start Training form when forking another
+    researcher's completed job. Training always runs its own Optuna search
+    (there's no code path to pass in fixed hyperparameter values today), so
+    this intentionally only copies the run *settings* - model type, trial/CV
+    counts, feature-selection choice - not an exact hyperparameter clone.
+    `best_params` is included for display only, so the researcher can see
+    what A's search landed on.
+    """
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=404, detail="Model not found")
+    if job.job_type not in (JobType.BASE_MODEL, JobType.ENSEMBLE) or job.status != JobStatus.COMPLETED:
+        raise HTTPException(status_code=400, detail="Only a completed base model or ensemble can be forked")
+
+    params = job.params or {}
+    result = job.result or {}
+    return {
+        "forked_from_job_id": job.job_id,
+        "model_name": job.model_name,
+        "job_type": job.job_type.value,
+        "n_trials": params.get("n_trials"),
+        "cv_folds": params.get("cv_folds"),
+        "use_selected_features": params.get("use_selected_features"),
+        "meta_learner_type": params.get("meta_learner_type"),
+        "best_params": result.get("best_params"),
+    }
+
+
 def _get_promotable_job(job_id: str, current_user: User, db: Session) -> TrainingJob:
     """Shared lookup/validation for the promote and demote endpoints."""
     job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
     if not job:
         raise HTTPException(status_code=404, detail="Model not found")
-    if not getattr(current_user, 'is_admin', False) and job.user_id != current_user.id:
+    if not getattr(current_user, 'is_superuser', False) and job.user_id != current_user.id:
         raise HTTPException(status_code=403, detail="Not authorized to modify this model")
     if job.job_type not in (JobType.BASE_MODEL, JobType.ENSEMBLE) or job.status != JobStatus.COMPLETED:
         raise HTTPException(status_code=400, detail="Only completed base models or ensembles can be promoted")
@@ -2180,6 +2266,7 @@ async def get_training_history(
     limit: int = 50,
     job_type: Optional[str] = None,
     status_filter: Optional[TrainingStatus] = None,
+    scope: str = "mine",
     current_user: User = Depends(get_current_active_user),
     db: Session = Depends(get_db)
 ):
@@ -2222,8 +2309,9 @@ async def get_training_history(
             query = query.filter(TrainingJob.status == status_map[status_filter])
     
     # Sort by creation time (newest first) and limit
-    # Scope to current user (admins see all)
-    if not getattr(current_user, 'is_admin', False):
+    # Scope to current user unless explicitly browsing everyone's
+    # (admins/superusers always see all, regardless of `scope`)
+    if not getattr(current_user, 'is_superuser', False) and scope != "all":
         query = query.filter(TrainingJob.user_id == current_user.id)
     db_jobs = query.order_by(TrainingJob.created_at.desc()).limit(limit).all()
     
@@ -2280,6 +2368,159 @@ async def get_training_history(
     )
 
 
+def _sync_models_from_minio_sync(current_user: User, db: Session) -> Dict[str, Any]:
+    """
+    Synchronous body of sync_models_from_minio - scans every object in the
+    ml-models bucket (hundreds of models) with blocking MinIO calls. Called
+    via run_in_threadpool from the async endpoint below so this doesn't
+    freeze the single event loop (and every other in-flight request) for
+    the many seconds a full bucket scan takes.
+    """
+    from app.core.config import settings
+
+    # Initialize MinIO client
+    minio = MinIOService(
+        endpoint=settings.MINIO_ENDPOINT,
+        access_key=settings.MINIO_ROOT_USER,
+        secret_key=settings.MINIO_ROOT_PASSWORD,
+        secure=settings.MINIO_SECURE
+    )
+
+    logger.info("[Sync] Scanning MinIO for trained models...")
+
+    # List all objects in ml-models bucket
+    objects = minio.client.list_objects('ml-models', recursive=True)
+
+    synced_count = 0
+    skipped_count = 0
+    error_count = 0
+    synced_models = []
+
+    # Group objects by model_name/version
+    model_versions = {}
+    for obj in objects:
+        # Parse path: {model_name}/{version}/model.pkl or metadata.json
+        parts = obj.object_name.split('/')
+        if len(parts) >= 3:
+            model_name = parts[0]
+            version = parts[1]
+            filename = parts[2]
+
+            key = f"{model_name}/{version}"
+            if key not in model_versions:
+                model_versions[key] = {
+                    'model_name': model_name,
+                    'version': version,
+                    'has_model': False,
+                    'has_metadata': False,
+                    'metadata_obj': None
+                }
+
+            if filename == 'model.pkl' or filename.startswith('fold_'):
+                model_versions[key]['has_model'] = True
+            elif filename == 'metadata.json':
+                model_versions[key]['has_metadata'] = True
+                model_versions[key]['metadata_obj'] = obj.object_name
+
+    logger.info(f"[Sync] Found {len(model_versions)} model versions in MinIO")
+
+    # Process each model version
+    for key, model_info in model_versions.items():
+        if not model_info['has_model']:
+            continue  # Skip if no model file
+
+        model_name = model_info['model_name']
+        version = model_info['version']
+
+        try:
+            # Load metadata if available
+            metadata = {}
+            if model_info['has_metadata']:
+                try:
+                    response = minio.client.get_object('ml-models', model_info['metadata_obj'])
+                    metadata_bytes = response.read()
+                    response.close()
+                    response.release_conn()
+                    metadata = json.loads(metadata_bytes.decode('utf-8'))
+                except Exception as e:
+                    logger.warning(f"[Sync] Could not load metadata for {key}: {e}")
+
+            # Generate a synthetic job_id from model name and version
+            # This allows idempotent syncing (same model won't create duplicate entries)
+            job_id = f"minio-{model_name}-{version}"
+
+            # Check if this model already exists in database
+            existing_job = db.query(TrainingJob).filter(
+                TrainingJob.job_id == job_id
+            ).first()
+
+            if existing_job:
+                logger.debug(f"[Sync] Skipping {model_name} {version} - already in database")
+                skipped_count += 1
+                continue
+
+            # Determine job type
+            if model_name.lower() in ['stacking_ensemble', 'ensemble']:
+                job_type = JobType.ENSEMBLE
+            else:
+                job_type = JobType.BASE_MODEL
+
+            # Extract metrics from metadata
+            oof_auc = metadata.get('oof_auc') or metadata.get('cv_auc')
+            test_auc = metadata.get('test_auc')
+            test_f1 = metadata.get('test_f1')
+            training_time = metadata.get('training_time_seconds')
+
+            # Create TrainingJob entry
+            training_job = TrainingJob(
+                job_id=job_id,
+                job_type=job_type,
+                status=JobStatus.COMPLETED,
+                user_id=current_user.id,
+                created_at=datetime.utcnow(),
+                completed_at=datetime.utcnow(),
+                params={
+                    'synced_from_minio': True,
+                    'original_path': f"{model_name}/{version}",
+                    'metadata': metadata
+                },
+                result=metadata,
+                artifact_paths=[f"{model_name}/{version}/model.pkl"],
+                model_name=model_name,
+                oof_auc=float(oof_auc) if oof_auc is not None else None,
+                test_auc=float(test_auc) if test_auc is not None else None,
+                test_f1=float(test_f1) if test_f1 is not None else None,
+                training_time_seconds=float(training_time) if training_time is not None else None
+            )
+
+            db.add(training_job)
+            db.commit()
+
+            synced_count += 1
+            synced_models.append({
+                'model_name': model_name,
+                'version': version,
+                'oof_auc': oof_auc,
+                'test_auc': test_auc
+            })
+
+            logger.info(f"[Sync] ✓ Synced {model_name} {version} (AUC: {test_auc or oof_auc})")
+
+        except Exception as e:
+            logger.error(f"[Sync] Error syncing {key}: {e}", exc_info=True)
+            error_count += 1
+            continue
+
+    return {
+        'status': 'completed',
+        'synced_count': synced_count,
+        'skipped_count': skipped_count,
+        'error_count': error_count,
+        'synced_models': synced_models,
+        'message': f"Successfully synced {synced_count} models from MinIO to database"
+    }
+
+
 @router.post("/models/sync-from-minio")
 async def sync_models_from_minio(
     current_user: User = Depends(require_researcher_or_admin),
@@ -2287,161 +2528,20 @@ async def sync_models_from_minio(
 ):
     """
     Sync trained models from MinIO to database
-    
+
     Scans the ml-models bucket in MinIO and creates database entries for any
     models that don't already have TrainingJob records.
-    
+
     This is useful for recovering from database resets or syncing models
     trained through external scripts.
-    
+
     Returns:
         Summary of synced models
     """
     try:
-        from app.core.config import settings
-        
-        # Initialize MinIO client
-        minio = MinIOService(
-            endpoint=settings.MINIO_ENDPOINT,
-            access_key=settings.MINIO_ROOT_USER,
-            secret_key=settings.MINIO_ROOT_PASSWORD,
-            secure=settings.MINIO_SECURE
-        )
-        
-        logger.info("[Sync] Scanning MinIO for trained models...")
-        
-        # List all objects in ml-models bucket
-        objects = minio.client.list_objects('ml-models', recursive=True)
-        
-        synced_count = 0
-        skipped_count = 0
-        error_count = 0
-        synced_models = []
-        
-        # Group objects by model_name/version
-        model_versions = {}
-        for obj in objects:
-            # Parse path: {model_name}/{version}/model.pkl or metadata.json
-            parts = obj.object_name.split('/')
-            if len(parts) >= 3:
-                model_name = parts[0]
-                version = parts[1]
-                filename = parts[2]
-                
-                key = f"{model_name}/{version}"
-                if key not in model_versions:
-                    model_versions[key] = {
-                        'model_name': model_name,
-                        'version': version,
-                        'has_model': False,
-                        'has_metadata': False,
-                        'metadata_obj': None
-                    }
-                
-                if filename == 'model.pkl' or filename.startswith('fold_'):
-                    model_versions[key]['has_model'] = True
-                elif filename == 'metadata.json':
-                    model_versions[key]['has_metadata'] = True
-                    model_versions[key]['metadata_obj'] = obj.object_name
-        
-        logger.info(f"[Sync] Found {len(model_versions)} model versions in MinIO")
-        
-        # Process each model version
-        for key, model_info in model_versions.items():
-            if not model_info['has_model']:
-                continue  # Skip if no model file
-            
-            model_name = model_info['model_name']
-            version = model_info['version']
-            
-            try:
-                # Load metadata if available
-                metadata = {}
-                if model_info['has_metadata']:
-                    try:
-                        response = minio.client.get_object('ml-models', model_info['metadata_obj'])
-                        metadata_bytes = response.read()
-                        response.close()
-                        response.release_conn()
-                        metadata = json.loads(metadata_bytes.decode('utf-8'))
-                    except Exception as e:
-                        logger.warning(f"[Sync] Could not load metadata for {key}: {e}")
-                
-                # Generate a synthetic job_id from model name and version
-                # This allows idempotent syncing (same model won't create duplicate entries)
-                job_id = f"minio-{model_name}-{version}"
-                
-                # Check if this model already exists in database
-                existing_job = db.query(TrainingJob).filter(
-                    TrainingJob.job_id == job_id
-                ).first()
-                
-                if existing_job:
-                    logger.debug(f"[Sync] Skipping {model_name} {version} - already in database")
-                    skipped_count += 1
-                    continue
-                
-                # Determine job type
-                if model_name.lower() in ['stacking_ensemble', 'ensemble']:
-                    job_type = JobType.ENSEMBLE
-                else:
-                    job_type = JobType.BASE_MODEL
-                
-                # Extract metrics from metadata
-                oof_auc = metadata.get('oof_auc') or metadata.get('cv_auc')
-                test_auc = metadata.get('test_auc')
-                test_f1 = metadata.get('test_f1')
-                training_time = metadata.get('training_time_seconds')
-                
-                # Create TrainingJob entry
-                training_job = TrainingJob(
-                    job_id=job_id,
-                    job_type=job_type,
-                    status=JobStatus.COMPLETED,
-                    user_id=current_user.id,
-                    created_at=datetime.utcnow(),
-                    completed_at=datetime.utcnow(),
-                    params={
-                        'synced_from_minio': True,
-                        'original_path': f"{model_name}/{version}",
-                        'metadata': metadata
-                    },
-                    result=metadata,
-                    artifact_paths=[f"{model_name}/{version}/model.pkl"],
-                    model_name=model_name,
-                    oof_auc=float(oof_auc) if oof_auc is not None else None,
-                    test_auc=float(test_auc) if test_auc is not None else None,
-                    test_f1=float(test_f1) if test_f1 is not None else None,
-                    training_time_seconds=float(training_time) if training_time is not None else None
-                )
-                
-                db.add(training_job)
-                db.commit()
-                
-                synced_count += 1
-                synced_models.append({
-                    'model_name': model_name,
-                    'version': version,
-                    'oof_auc': oof_auc,
-                    'test_auc': test_auc
-                })
-                
-                logger.info(f"[Sync] ✓ Synced {model_name} {version} (AUC: {test_auc or oof_auc})")
-                
-            except Exception as e:
-                logger.error(f"[Sync] Error syncing {key}: {e}", exc_info=True)
-                error_count += 1
-                continue
-        
-        return {
-            'status': 'completed',
-            'synced_count': synced_count,
-            'skipped_count': skipped_count,
-            'error_count': error_count,
-            'synced_models': synced_models,
-            'message': f"Successfully synced {synced_count} models from MinIO to database"
-        }
-        
+        return await run_in_threadpool(_sync_models_from_minio_sync, current_user, db)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"[Sync] Failed to sync models from MinIO: {e}", exc_info=True)
         raise HTTPException(

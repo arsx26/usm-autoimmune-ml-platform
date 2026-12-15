@@ -93,6 +93,7 @@ class UnstructuredToTabularService:
         for row_num, row_data in enumerate(rows, 1):
             staging_record = ImportPreviewStaging(
                 session_id=session_id,
+                user_id=self.user_id,
                 dataset_type=dataset_type,
                 dataset_name=f"OCR: {document_info.get('filename', 'Unknown')}",
                 row_data=row_data,

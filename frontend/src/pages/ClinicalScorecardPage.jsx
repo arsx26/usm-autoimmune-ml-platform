@@ -3,6 +3,7 @@ import { ChevronRight, Target, Download, CheckCircle2, Sparkles, Info, AlertCirc
 import { BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import DashboardLayout from '../components/DashboardLayout';
 import PageHeader from '../components/PageHeader';
+import CommentThread from '../components/CommentThread';
 import { scorecardAPI, trainingAPI } from '../services/api-complete';
 import { authAPI } from '../services/api';
 
@@ -39,6 +40,8 @@ export default function ClinicalScorecardPage() {
   // Patient calculator
   const [patientData, setPatientData] = useState({});
   const [calculatedScore, setCalculatedScore] = useState(null);
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [sampleTrueLabel, setSampleTrueLabel] = useState(null);
 
   // === LOAD ON MOUNT ===
   useEffect(() => {
@@ -125,14 +128,19 @@ export default function ClinicalScorecardPage() {
       
       setScorecardId(result.scorecard_id);
       sessionStorage.setItem('scorecard_id', result.scorecard_id);
+      // Persist the model too - otherwise a page refresh restores the
+      // generated scorecard (tabs unlocked) but not which model it's for,
+      // leaving model-dependent buttons like Auto-fill stuck disabled.
+      sessionStorage.setItem('selected_model_id', selectedModelId);
       setScorecardGenerated(true);
       
       // Load scorecard data
       await loadScorecardData(result.scorecard_id);
       
       setSuccessMessage('Scorecard generated successfully!');
-      setTab('bin-score'); // Switch to bin-score view
-      
+      // Stay on the generator and show a bin-score preview inline (below), rather
+      // than yanking the user to another tab. The full tables stay one click away.
+
     } catch (err) {
       console.error('Scorecard generation failed:', err);
       setError(err.response?.data?.detail || 'Scorecard generation failed');
@@ -173,13 +181,49 @@ export default function ClinicalScorecardPage() {
       return;
     }
 
+    // Number inputs hand back strings via e.target.value - cast to numbers
+    // here so the backend's bin lookups never compare a float to a string.
+    const numericPatientData = Object.fromEntries(
+      Object.entries(patientData).map(([feature, value]) => [
+        feature,
+        value === '' || value === null || value === undefined ? null : Number(value)
+      ])
+    );
+
     try {
-      const result = await scorecardAPI.calculatePatientScore(scorecardId, patientData);
+      const result = await scorecardAPI.calculatePatientScore(scorecardId, numericPatientData);
       setCalculatedScore(result);
-      
+      setError(null);
     } catch (err) {
       console.error('Score calculation failed:', err);
       setError(err.response?.data?.detail || 'Score calculation failed');
+    }
+  };
+
+  // === AUTO-FILL FROM A REAL TEST-SET PATIENT ===
+  const handleAutoFillPatient = async () => {
+    if (!selectedModelId) {
+      setError('Please select a model first');
+      return;
+    }
+    setAutoFilling(true);
+    try {
+      const result = await scorecardAPI.getSamplePatient(selectedModelId);
+      const relevantFeatures = binTables.map(t => t.feature);
+      const filled = Object.fromEntries(
+        relevantFeatures
+          .filter(feat => result.patient_data[feat] !== undefined)
+          .map(feat => [feat, result.patient_data[feat]])
+      );
+      setPatientData(filled);
+      setSampleTrueLabel(result.true_label);
+      setCalculatedScore(null);
+      setError(null);
+    } catch (err) {
+      console.error('Auto-fill failed:', err);
+      setError(err.response?.data?.detail || 'Could not load a sample patient for this model');
+    } finally {
+      setAutoFilling(false);
     }
   };
 
@@ -267,7 +311,10 @@ export default function ClinicalScorecardPage() {
                 <label className="text-sm font-semibold text-gray-700">Select Model for Scorecard Generation</label>
                 <select
                   value={selectedModelId || ''}
-                  onChange={(e) => setSelectedModelId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedModelId(e.target.value);
+                    sessionStorage.setItem('selected_model_id', e.target.value);
+                  }}
                   className="w-full mt-1 rounded-lg border border-gray-300 px-3 py-2 text-sm"
                   disabled={loading || models.length === 0}
                 >
@@ -468,6 +515,52 @@ export default function ClinicalScorecardPage() {
                       </p>
                     </div>
                   )}
+
+                  {/* Inline bin-score preview — so the generator isn't a dead end;
+                      the first feature's bins show here, full tables one click away. */}
+                  {!generating && binTables.length > 0 && (
+                    <div className="mt-6 border-t border-gray-200 pt-5">
+                      <div className="flex items-center justify-between gap-3 mb-3">
+                        <div>
+                          <h4 className="text-sm font-bold text-gray-900 flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600" /> Scorecard ready — preview
+                          </h4>
+                          <p className="text-xs text-gray-500 mt-0.5">
+                            {binTables.length} feature{binTables.length === 1 ? '' : 's'} scored. Showing the first below.
+                          </p>
+                        </div>
+                        <button
+                          onClick={() => setTab('bin-score')}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 hover:text-indigo-800 flex-shrink-0"
+                        >
+                          View all {binTables.length} features <ChevronRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="rounded-xl border border-gray-200 overflow-hidden">
+                        <div className="px-3 py-2 bg-gray-50 border-b border-gray-200 text-xs font-semibold text-gray-700">
+                          {binTables[0].feature}
+                        </div>
+                        <table className="w-full text-xs">
+                          <thead className="text-gray-500">
+                            <tr>
+                              <th className="px-3 py-1.5 text-left font-medium">Bin range</th>
+                              <th className="px-3 py-1.5 text-right font-medium">Score</th>
+                              <th className="px-3 py-1.5 text-right font-medium">Count</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {binTables[0].bins.map((b, i) => (
+                              <tr key={i} className={`border-t border-gray-100 ${b.low_confidence ? 'bg-amber-50' : ''}`}>
+                                <td className="px-3 py-1.5 text-gray-700">{b.range_label}</td>
+                                <td className="px-3 py-1.5 text-right font-semibold text-indigo-600">{b.score.toFixed(2)}</td>
+                                <td className="px-3 py-1.5 text-right text-gray-600">{b.count}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -599,6 +692,50 @@ export default function ClinicalScorecardPage() {
                           {(riskStratification.specificity * 100)?.toFixed(1)}%
                         </p>
                       </div>
+
+                      {riskStratification.test_performance?.low_risk && riskStratification.test_performance?.high_risk && (
+                        <div className="col-span-2 mt-2">
+                          <p className="text-sm font-semibold text-gray-700 mb-2">
+                            Risk group breakdown on the held-out test set
+                          </p>
+                          <table className="w-full text-sm border border-gray-200 rounded-lg overflow-hidden">
+                            <thead className="bg-gray-50">
+                              <tr>
+                                <th className="text-left px-3 py-2 font-semibold text-gray-600">Risk group</th>
+                                <th className="text-left px-3 py-2 font-semibold text-gray-600">Score range</th>
+                                <th className="text-left px-3 py-2 font-semibold text-gray-600">Samples</th>
+                                <th className="text-left px-3 py-2 font-semibold text-gray-600">% of cohort</th>
+                                <th className="text-left px-3 py-2 font-semibold text-gray-600">High-risk ratio</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {[
+                                { key: 'low_risk', label: 'Low Risk', color: 'text-emerald-600' },
+                                { key: 'high_risk', label: 'High Risk', color: 'text-red-600' }
+                              ].map(({ key, label, color }) => {
+                                const g = riskStratification.test_performance[key];
+                                return (
+                                  <tr key={key} className="border-t border-gray-100">
+                                    <td className={`px-3 py-2 font-semibold ${color}`}>{label}</td>
+                                    <td className="px-3 py-2 text-gray-700">
+                                      {g.score_range?.min?.toFixed(1)} – {g.score_range?.max?.toFixed(1)}
+                                    </td>
+                                    <td className="px-3 py-2 text-gray-700">{g.count}</td>
+                                    <td className="px-3 py-2 text-gray-700">{g.percentage?.toFixed(1)}%</td>
+                                    <td className="px-3 py-2 text-gray-700">
+                                      {key === 'high_risk' && g.ratio != null ? g.ratio.toFixed(3) : '—'}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                          <p className="text-xs text-gray-400 mt-1">
+                            Mirrors Table 3 of the reference scorecard study (score range, sample count, cohort
+                            percentage, high-risk ratio per group).
+                          </p>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -607,10 +744,32 @@ export default function ClinicalScorecardPage() {
               {/* TAB: PATIENT CALCULATOR */}
               {tab === 'calculator' && (
                 <div className="space-y-5">
-                  <h3 className="text-lg font-bold text-gray-900">Patient Risk Calculator</h3>
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-lg font-bold text-gray-900">Patient Risk Calculator</h3>
+                    <button
+                      onClick={handleAutoFillPatient}
+                      disabled={autoFilling || !selectedModelId}
+                      className="flex items-center gap-2 px-3 py-1.5 rounded-lg border-2 border-indigo-200 text-indigo-700 text-sm font-semibold hover:bg-indigo-50 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {autoFilling ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+                      Auto-fill from test data
+                    </button>
+                  </div>
+
+                  {!selectedModelId && (
+                    <p className="text-xs text-amber-600 -mt-3">
+                      Re-select the model above (the selection isn't restored on page reload) to enable auto-fill.
+                    </p>
+                  )}
+
+                  {sampleTrueLabel !== null && (
+                    <p className="text-xs text-gray-500 -mt-3">
+                      Auto-filled from a held-out test patient (actual outcome: {sampleTrueLabel === 1 ? 'high disease activity' : 'low/moderate disease activity'}) — compare it against the calculated risk group below.
+                    </p>
+                  )}
 
                   <div className="grid grid-cols-2 gap-4">
-                    {binTables.slice(0, 6).map(table => (
+                    {binTables.map(table => (
                       <div key={table.feature}>
                         <label className="block text-sm font-semibold text-gray-700 mb-1">
                           {table.feature}
@@ -619,7 +778,7 @@ export default function ClinicalScorecardPage() {
                           type="number"
                           step="0.01"
                           placeholder="Enter value"
-                          value={patientData[table.feature] || ''}
+                          value={patientData[table.feature] ?? ''}
                           onChange={(e) => setPatientData(prev => ({
                             ...prev,
                             [table.feature]: e.target.value
@@ -712,6 +871,12 @@ export default function ClinicalScorecardPage() {
                       </div>
                     </button>
                   </div>
+                </div>
+              )}
+
+              {scorecardId && (
+                <div className="mt-6">
+                  <CommentThread artifactType="scorecard" artifactId={scorecardId} label="Clinical Scorecard" />
                 </div>
               )}
             </div>
