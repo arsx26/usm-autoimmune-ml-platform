@@ -48,6 +48,9 @@ import app.api.endpoints.data_quality as data_quality
 import app.api.endpoints.insights as insights
 import app.api.endpoints.category_management as category_management
 import app.api.endpoints.notifications as notifications
+import app.api.endpoints.comments as comments
+import app.api.endpoints.pipeline_runs as pipeline_runs
+import app.api.endpoints.review as review
 
 # Ensure OcrJob table is registered with Base before create_all
 from app.models.ocr_job import OcrJob as _OcrJob  # noqa: F401
@@ -155,6 +158,9 @@ app.include_router(unstructured.router, prefix=f"{settings.API_V1_STR}/unstructu
 app.include_router(eda.router, prefix=f"{settings.API_V1_STR}/eda", tags=["EDA & Preprocessing"])
 app.include_router(dataset_versions.router, prefix=f"{settings.API_V1_STR}/dataset-versions", tags=["Dataset Versioning"])
 app.include_router(notifications.router, prefix=f"{settings.API_V1_STR}/notifications", tags=["Notifications"])
+app.include_router(comments.router, prefix=f"{settings.API_V1_STR}/comments", tags=["Clinical Review Comments"])
+app.include_router(pipeline_runs.router, prefix=f"{settings.API_V1_STR}", tags=["Pipeline Run Versioning"])
+app.include_router(review.router, prefix=f"{settings.API_V1_STR}/review", tags=["Clinical Review Overview"])
 
 
 # Health check endpoint

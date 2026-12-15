@@ -17,7 +17,9 @@ from app.core.database import get_db
 from app.api.deps import get_current_active_user, require_researcher_or_admin
 from app.models.user import User
 from app.models.flexible_data import FlexibleDatasetWide, ImportPreviewStaging
+from app.services.batch_freeze import assert_batch_mutable
 from app.services.ml_data_validator import MLDataValidator
+from app.services.pipeline_run_service import set_labeling_summary
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -100,7 +102,11 @@ async def assign_label_to_record(
         
         if not record:
             raise HTTPException(status_code=404, detail=f"Record {assignment.record_id} not found")
-        
+
+        # Phase 2 freeze guard: a batch a model was trained on can't be
+        # relabeled in place (would break reproducibility). Fork it instead.
+        assert_batch_mutable(db, str(record.import_batch_id))
+
         # Update JSONB data with label
         if record.data is None:
             record.data = {}
@@ -172,9 +178,19 @@ async def bulk_assign_labels(
         Statistics of bulk assignment
     """
     try:
+        # Phase 2 freeze guard: block in-place relabeling of any frozen batch
+        # these records belong to, before mutating anything.
+        _frozen_batches = {
+            str(b[0]) for b in db.query(FlexibleDatasetWide.import_batch_id)
+            .filter(FlexibleDatasetWide.record_id.in_(assignment.record_ids)).all()
+            if b[0]
+        }
+        for _b in _frozen_batches:
+            assert_batch_mutable(db, _b)
+
         updated_count = 0
         failed_records = []
-        
+
         for record_id in assignment.record_ids:
             try:
                 record = db.query(FlexibleDatasetWide).filter(
@@ -256,7 +272,11 @@ async def assign_label_to_batch(
     """
     try:
         batch_uuid = uuid_lib.UUID(assignment.batch_id)
-        
+
+        # Phase 2 freeze guard: a batch a model was trained on can't be
+        # relabeled in place. Fork it instead.
+        assert_batch_mutable(db, assignment.batch_id)
+
         # Find all records in batch
         records = db.query(FlexibleDatasetWide).filter(
             FlexibleDatasetWide.import_batch_id == batch_uuid
@@ -300,7 +320,13 @@ async def assign_label_to_batch(
             updated_count += 1
         
         db.commit()
-        
+
+        set_labeling_summary(
+            db, assignment.batch_id, "batch-assign",
+            {"label": assignment.label, "target_column": target_column, "updated_count": updated_count},
+            current_user.id
+        )
+
         return {
             'success': True,
             'batch_id': assignment.batch_id,
@@ -633,10 +659,17 @@ async def auto_label_records(
             query = query.filter(FlexibleDatasetWide.import_batch_id == batch_uuid)
         
         records = query.all()
-        
+
         if not records:
             raise HTTPException(status_code=404, detail="No records found")
-        
+
+        # Phase 2 freeze guard: block auto-labeling that would mutate any frozen
+        # batch among the affected records (covers both batch-scoped and
+        # all-records calls), before mutating anything.
+        _frozen_batches = {str(r.import_batch_id) for r in records if r.import_batch_id}
+        for _b in _frozen_batches:
+            assert_batch_mutable(db, _b)
+
         logger.info(f"Auto-labeling {len(records)} records using {request.label_type} strategy")
         
         # Check first record to see what fields are available
@@ -811,7 +844,15 @@ async def auto_label_records(
                 + (f"... and {len(available_fields) - 15} more" if len(available_fields) > 15 else "")
             )
             raise HTTPException(status_code=404, detail=error_msg)
-        
+
+        if request.batch_id:
+            set_labeling_summary(
+                db, request.batch_id, "auto-label",
+                {"label_type": request.label_type, "source_column": request.source_column,
+                 "target_column": request.target_column, "labeled_count": labeled_count},
+                current_user.id
+            )
+
         return {
             'success': True,
             'total_records': len(records),
@@ -1022,6 +1063,14 @@ async def rule_based_label_records(
             for idx, rule in enumerate(request.rules)
         ]
         
+        if request.batch_id:
+            set_labeling_summary(
+                db, request.batch_id, "rule-based-label",
+                {"source_column": request.source_column, "target_column": request.target_column,
+                 "rule_statistics": rule_statistics, "labeled_count": labeled_count},
+                current_user.id
+            )
+
         return {
             'success': True,
             'total_records': len(records),

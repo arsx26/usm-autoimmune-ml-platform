@@ -167,6 +167,13 @@ export default function UserProfilePage() {
                 <QuickStat icon={Activity} label="Experiments" value={activityStats.experimentsRun} />
                 <QuickStat icon={TrendingUp} label="GPU Hours" value={`${activityStats.gpuHoursUsed}h`} />
               </div>
+              <button
+                onClick={() => navigate('/data-catalog')}
+                className="w-full mt-3 flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-gray-200 text-[#0F0F11] rounded-xl transition-colors hover:bg-gray-50"
+              >
+                <Clock className="w-4 h-4" />
+                <span className="text-[12px] font-medium">History</span>
+              </button>
             </div>
           </div>
 

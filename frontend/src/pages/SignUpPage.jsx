@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import myAriaLogo from '../assets/myaria-logo.png';
-import { Mail, Lock, User, ArrowRight, Check, AlertCircle, Copyright, Eye, EyeOff } from 'lucide-react';
+import { Mail, Lock, User, ArrowRight, Check, AlertCircle, Copyright, Eye, EyeOff, Stethoscope, Wrench } from 'lucide-react';
 import { authAPI } from '../services/api';
 
 export default function SignUpPage() {
@@ -12,6 +12,7 @@ export default function SignUpPage() {
     password: '',
     confirmPassword: '',
     fullName: '',
+    role: 'researcher',
     agreeToTerms: false
   });
   const [loading, setLoading] = useState(false);
@@ -19,10 +20,11 @@ export default function SignUpPage() {
   const [validationErrors, setValidationErrors] = useState({});
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [step, setStep] = useState(1);
 
-  const validateForm = () => {
+  const validateStep1 = () => {
     const errors = {};
-    
+
     // Username validation
     if (!formData.username) {
       errors.username = 'Username is required';
@@ -31,14 +33,14 @@ export default function SignUpPage() {
     } else if (!/^[a-zA-Z0-9_]+$/.test(formData.username)) {
       errors.username = 'Username can only contain letters, numbers, and underscores';
     }
-    
+
     // Email validation
     if (!formData.email) {
       errors.email = 'Email is required';
     } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formData.email)) {
       errors.email = 'Please enter a valid email address';
     }
-    
+
     // Password validation
     if (!formData.password) {
       errors.password = 'Password is required';
@@ -47,34 +49,60 @@ export default function SignUpPage() {
     } else if (!/(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/.test(formData.password)) {
       errors.password = 'Password must include uppercase, lowercase, number, and special character';
     }
-    
+
     // Confirm password validation
     if (formData.password !== formData.confirmPassword) {
       errors.confirmPassword = 'Passwords do not match';
     }
-    
+
     // Full name validation
     if (!formData.fullName || formData.fullName.trim().length < 2) {
       errors.fullName = 'Full name is required';
     }
-    
-    // Terms validation
+
+    setValidationErrors(errors);
+    return Object.keys(errors).length === 0;
+  };
+
+  const validateStep2 = () => {
+    const errors = {};
+
     if (!formData.agreeToTerms) {
       errors.agreeToTerms = 'You must agree to the Terms and Privacy Policy';
     }
-    
+
     setValidationErrors(errors);
     return Object.keys(errors).length === 0;
+  };
+
+  const handleContinue = () => {
+    setError('');
+    if (validateStep1()) {
+      setValidationErrors({});
+      setStep(2);
+    }
+  };
+
+  const handleBack = () => {
+    setError('');
+    setValidationErrors({});
+    setStep(1);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
-    
-    if (!validateForm()) {
+
+    // Enter key while on step 1 should advance, not submit
+    if (step === 1) {
+      handleContinue();
       return;
     }
-    
+
+    if (!validateStep2()) {
+      return;
+    }
+
     setLoading(true);
 
     try {
@@ -82,7 +110,8 @@ export default function SignUpPage() {
         username: formData.username,
         email: formData.email,
         password: formData.password,
-        full_name: formData.fullName
+        full_name: formData.fullName,
+        role: formData.role
       });
       
       // Redirect to login page with success message
@@ -190,8 +219,15 @@ export default function SignUpPage() {
                 </div>
                 
                 <h2 className="font-syne text-3xl font-bold text-black-cta mb-2">Create your account</h2>
-                <p className="text-gray-muted mb-8">Get started with MyAria-i today.</p>
-                
+                <p className="text-gray-muted mb-2">Get started with MyAria-i today.</p>
+
+                {/* Step indicator */}
+                <div className="flex items-center gap-2 mb-6">
+                  <div className={`h-1.5 flex-1 rounded-full ${step >= 1 ? 'bg-purple-primary' : 'bg-gray-200'}`}></div>
+                  <div className={`h-1.5 flex-1 rounded-full ${step >= 2 ? 'bg-purple-primary' : 'bg-gray-200'}`}></div>
+                </div>
+                <p className="text-xs text-gray-muted mb-6">Step {step} of 2 — {step === 1 ? 'Your details' : 'Your role'}</p>
+
                 {/* Error Message */}
                 {error && (
                   <div className="mb-6 p-4 bg-red-50 border border-red-200 rounded-md flex items-start gap-3">
@@ -199,9 +235,11 @@ export default function SignUpPage() {
                     <p className="text-sm text-red-600">{error}</p>
                   </div>
                 )}
-                
+
                 {/* Sign Up Form */}
                 <form onSubmit={handleSubmit} className="space-y-5">
+                {step === 1 && (
+                <>
                   {/* Full Name */}
                   <div>
                     <label className="block text-sm font-medium text-gray-muted mb-2">
@@ -261,7 +299,7 @@ export default function SignUpPage() {
                       <p className="text-xs text-red-600 mt-1">{validationErrors.email}</p>
                     )}
                   </div>
-                  
+
                   {/* Password */}
                   <div>
                     <label className="block text-sm font-medium text-gray-muted mb-2">
@@ -295,7 +333,7 @@ export default function SignUpPage() {
                       </p>
                     )}
                   </div>
-                  
+
                   {/* Confirm Password */}
                   <div>
                     <label className="block text-sm font-medium text-gray-muted mb-2">
@@ -324,7 +362,57 @@ export default function SignUpPage() {
                       <p className="text-xs text-red-600 mt-1">{validationErrors.confirmPassword}</p>
                     )}
                   </div>
-                  
+
+                  <button
+                    type="submit"
+                    className="btn-primary w-full group"
+                  >
+                    <span>Continue</span>
+                    <ArrowRight className="w-5 h-5 arrow-icon transition-transform duration-150" />
+                  </button>
+                </>
+                )}
+
+                {step === 2 && (
+                <>
+                  {/* Role */}
+                  <div>
+                    <label className="block text-sm font-medium text-gray-muted mb-2">
+                      I am a*
+                    </label>
+                    <div className="grid grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('role', 'researcher')}
+                        className={`flex items-center gap-2 justify-center px-4 py-3 rounded-lg border-2 transition-colors ${
+                          formData.role === 'researcher'
+                            ? 'border-purple-primary bg-purple-primary/10 text-purple-primary font-semibold'
+                            : 'border-gray-200 text-gray-600 hover:border-gray-300'
+                        }`}
+                      >
+                        <Wrench className="w-4 h-4" />
+                        Researcher / Tech
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleInputChange('role', 'clinician')}
+                        className={`flex items-center gap-2 justify-center px-4 py-3 rounded-lg border-2 transition-colors ${
+                          formData.role === 'clinician'
+                            ? 'border-purple-primary bg-purple-primary/10 text-purple-primary font-semibold'
+                            : 'border-gray-200 text-gray-600 hover:border-gray-300'
+                        }`}
+                      >
+                        <Stethoscope className="w-4 h-4" />
+                        Clinician / Doctor
+                      </button>
+                    </div>
+                    <p className="text-xs text-gray-muted mt-1">
+                      {formData.role === 'clinician'
+                        ? 'Clinicians can review models and leave comments for the technical team.'
+                        : 'Researchers/Tech can upload data, run training, and resolve clinical review comments.'}
+                    </p>
+                  </div>
+
                   {/* Terms Agreement */}
                   <div>
                     <label className="flex items-start gap-3">
@@ -346,20 +434,32 @@ export default function SignUpPage() {
                     )}
                   </div>
                   
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="btn-primary w-full group"
-                  >
-                    {loading ? (
-                      <span>Creating account...</span>
-                    ) : (
-                      <>
-                        <span>Create account</span>
-                        <ArrowRight className="w-5 h-5 arrow-icon transition-transform duration-150" />
-                      </>
-                    )}
-                  </button>
+                  <div className="flex gap-3">
+                    <button
+                      type="button"
+                      onClick={handleBack}
+                      disabled={loading}
+                      className="px-5 py-3 rounded-lg border-2 border-gray-200 text-gray-600 font-medium hover:border-gray-300 transition-colors"
+                    >
+                      Back
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="btn-primary flex-1 group"
+                    >
+                      {loading ? (
+                        <span>Creating account...</span>
+                      ) : (
+                        <>
+                          <span>Create account</span>
+                          <ArrowRight className="w-5 h-5 arrow-icon transition-transform duration-150" />
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </>
+                )}
                 </form>
               </div>
             </div>

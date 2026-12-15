@@ -676,6 +676,85 @@ Provide a concise clinical interpretation including:
             logger.error(f"Error explaining prediction: {e}")
             return self._fallback_prediction_explanation(prediction_result)
     
+    def translate_dashboard_summary(self, stats: Dict[str, Any]) -> Optional[str]:
+        """
+        Translate the clinician dashboard's raw numbers (AUC, sample counts,
+        comment/review counts) into one short plain-English paragraph a
+        non-technical clinician can read at a glance.
+
+        Returns None (never raises) if the real model isn't loaded / didn't
+        produce usable output — callers should fall back to a deterministic
+        template in that case, since this LLM is CPU-only and not always
+        available (see _load_gemma_background's TEMPORARY note above).
+        """
+        try:
+            pm = stats.get('promoted_model')
+            lines = [
+                f"- {stats['open_review_count']} case(s) are still waiting for the clinician's sign-off.",
+                f"- {stats['unresolved_comment_count']} open comment(s) across {stats['cases_with_comments']} case(s) haven't been closed out yet.",
+            ]
+            if pm:
+                lines.append(
+                    f"- The AI model currently approved for patient scoring is \"{pm['model_name']}\". "
+                    f"In testing, it correctly told sick and healthy patients apart {pm['test_auc']*100:.0f}% of the time"
+                    + (f", tested on {pm['test_samples']} patients" if pm.get('test_samples') else "") + "."
+                )
+                if pm.get('suspicious'):
+                    lines.append("- That accuracy figure is unusually high for the amount of data available, so the technical team is double-checking it for a data problem.")
+            else:
+                lines.append("- No AI model is currently approved for patient scoring.")
+            if stats.get('patients_this_week'):
+                lines.append(f"- It has scored {stats['patients_this_week']} patient(s) in the last 7 days.")
+
+            prompt = (
+                "Rewrite the following dashboard numbers as ONE short paragraph (2-4 plain sentences) "
+                "for a clinician who is not a data scientist and does not read statistics regularly. "
+                "No jargon, no percentages shown as raw numbers (describe them in words like 'almost always "
+                "right' or 'correct about 9 times out of 10'), no bullet points, no headers, no preamble like "
+                "'Here is the summary' - output only the paragraph itself.\n\n"
+                + "\n".join(lines)
+            )
+            result = self.chat(prompt, temperature=0.3, max_length=180)
+            if result.get('model') == 'gemma-4-E4B' and result.get('response', '').strip():
+                return result['response'].strip()
+            return None
+        except Exception as e:
+            logger.warning(f"[Gemma] translate_dashboard_summary failed, caller will use fallback: {e}")
+            return None
+
+    def explain_model_for_clinician(self, stats: Dict[str, Any]) -> Optional[str]:
+        """
+        Translate one trained model's AUC + top SHAP/feature-importance
+        drivers into a short plain-English paragraph for the Review page -
+        the same "what does AUC 0.996 actually mean" gap the dashboard
+        summary above closes, but for a specific model under clinical review
+        rather than the one promoted model on the dashboard.
+
+        Returns None (never raises) on LLM unavailability/failure - callers
+        fall back to a deterministic template, same contract as
+        translate_dashboard_summary.
+        """
+        try:
+            features = stats.get('top_features') or []
+            feature_list = ", ".join(f['feature'] for f in features[:5]) or "not available"
+            prompt = (
+                "Rewrite the following model evaluation as ONE short paragraph (2-4 plain sentences) "
+                "for a clinician who is not a data scientist and does not read statistics regularly. "
+                "No jargon, no raw percentages or AUC values (describe accuracy in words like 'almost "
+                "always right' or 'correct about 9 times out of 10'), no bullet points, no headers, "
+                "no preamble like 'Here is the summary' - output only the paragraph itself.\n\n"
+                f"- Model: \"{stats['model_name']}\"\n"
+                f"- AUC (ability to tell sick and healthy patients apart): {stats['test_auc']}\n"
+                f"- The factors it relies on most, in order: {feature_list}\n"
+            )
+            result = self.chat(prompt, temperature=0.3, max_length=180)
+            if result.get('model') == 'gemma-4-E4B' and result.get('response', '').strip():
+                return result['response'].strip()
+            return None
+        except Exception as e:
+            logger.warning(f"[Gemma] explain_model_for_clinician failed, caller will use fallback: {e}")
+            return None
+
     def answer_clinical_question(
         self,
         question: str,

@@ -5,7 +5,6 @@ import SignUpPage from './pages/SignUpPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import DashboardPage from './pages/DashboardPage';
-import DashboardPageV3 from './pages/DashboardPageV3';
 import DataPipelinePage from './pages/DataPipelinePage';
 import DataIngestionPage from './pages/DataIngestionPage';
 import DataPreparationPage from './pages/DataPreparationPage';
@@ -26,14 +25,41 @@ import UserProfilePage from './pages/UserProfilePage';
 import DataQualityWorkbenchPage from './pages/DataQualityWorkbenchPage';
 import ClinicalScorecardPage from './pages/ClinicalScorecardPage';
 import ModelExplainabilityPage from './pages/ModelExplainabilityPageConnected';
+import ClinicianExplainPage from './pages/ClinicianExplainPage';
+import ClinicianScorecardPage from './pages/ClinicianScorecardPage';
 import PatientClassifierPage from './pages/PatientClassifierPage';
 import FeatureImportancePage from './pages/FeatureImportancePage';
 import ExperimentLogPage from './pages/ExperimentLogPage';
 import ComputeMonitorPage from './pages/ComputeMonitorPage';
 import DataRepositoryPage from './pages/DataRepositoryPage';
 import MissionControlPage from './pages/MissionControlPage';
+import ClinicalReviewPage from './pages/ClinicalReviewPage';
+import ClinicianHomePage from './pages/ClinicianHomePage';
 import ProtectedRoute from './components/ProtectedRoute';
 import './index.css';
+
+// Clinicians land on their Review workspace; everyone else on the dashboard.
+function RoleLanding() {
+  let role = '';
+  try { role = (JSON.parse(localStorage.getItem('user') || '{}').role) || ''; } catch { role = ''; }
+  return <Navigate to={role === 'clinician' ? '/home' : '/dashboard'} replace />;
+}
+
+// /explainability renders a calm, example-patient-centric page for clinicians,
+// and the full researcher explainability tool for everyone else.
+function ExplainRoute() {
+  let role = '';
+  try { role = (JSON.parse(localStorage.getItem('user') || '{}').role) || ''; } catch { role = ''; }
+  return role === 'clinician' ? <ClinicianExplainPage /> : <ModelExplainabilityPage />;
+}
+
+// /scorecard renders a calculator-first, risk-band Patient Scoring page for
+// clinicians, and the full research scorecard builder for everyone else.
+function ScorecardRoute() {
+  let role = '';
+  try { role = (JSON.parse(localStorage.getItem('user') || '{}').role) || ''; } catch { role = ''; }
+  return role === 'clinician' ? <ClinicianScorecardPage /> : <ClinicalScorecardPage />;
+}
 
 function App() {
   return (
@@ -48,15 +74,23 @@ function App() {
           path="/"
           element={
             <ProtectedRoute>
-              <DashboardPage />
+              <RoleLanding />
             </ProtectedRoute>
           }
         />
         <Route
-          path="/mission-control"
+          path="/home"
           element={
             <ProtectedRoute>
-              <DashboardPage />
+              <ClinicianHomePage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/review"
+          element={
+            <ProtectedRoute>
+              <ClinicalReviewPage />
             </ProtectedRoute>
           }
         />
@@ -65,14 +99,6 @@ function App() {
           element={
             <ProtectedRoute>
               <DashboardPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/dashboard-v3"
-          element={
-            <ProtectedRoute>
-              <DashboardPageV3 />
             </ProtectedRoute>
           }
         />
@@ -224,7 +250,7 @@ function App() {
           path="/scorecard"
           element={
             <ProtectedRoute>
-              <ClinicalScorecardPage />
+              <ScorecardRoute />
             </ProtectedRoute>
           }
         />
@@ -232,7 +258,7 @@ function App() {
           path="/explainability"
           element={
             <ProtectedRoute>
-              <ModelExplainabilityPage />
+              <ExplainRoute />
             </ProtectedRoute>
           }
         />

@@ -5,6 +5,7 @@ USMA-43: Model Comparison Dashboard
 """
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
@@ -12,6 +13,7 @@ import base64
 import logging
 import os
 import tempfile
+import numpy as np
 
 from app.core.database import get_db
 from app.api.deps import get_current_active_user, require_researcher_or_admin
@@ -134,10 +136,22 @@ def _resolve_model_id_to_minio(db: Session, model_id: str):
 
 def _regenerate_dataset_for_job(db: Session, job: TrainingJob) -> Dict[str, Any]:
     """
-    Deterministically regenerate the exact train/test split a BASE_MODEL/ENSEMBLE job
-    was trained on, by re-running dataset generation with the same stored params
-    (same random_state, so the split is reproducible). Train/test data isn't persisted
-    anywhere else, so this is the only way to recover it for scorecard fitting.
+    Recover the EXACT train/test split a BASE_MODEL/ENSEMBLE job was trained on.
+
+    Preference order:
+      1. Load the dataset artifact that was PERSISTED to MinIO at generation
+         time (save_ml_dataset) - the authoritative copy of the exact features
+         and values the model actually saw.
+      2. Fall back to re-running dataset generation from the stored params, but
+         constrained to the model's stored feature_names, so a drifted source
+         batch can't silently change which columns feed the scorecard.
+
+    Why not just regenerate from params? Dataset generation runs feature
+    selection (LASSO) against the current batch data. If the batch was edited
+    after the model was trained (e.g. more records imported), LASSO re-runs and
+    selects a DIFFERENT feature set - observed in production as c3/wbc being
+    silently dropped, i.e. train/serve skew. The persisted pickle is immune to
+    that because it froze the exact split at training time.
     """
     if not job.dataset_id:
         raise HTTPException(
@@ -150,8 +164,46 @@ def _regenerate_dataset_for_job(db: Session, job: TrainingJob) -> Dict[str, Any]
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Dataset generation job not found: {job.dataset_id}"
         )
+
+    # 1. Preferred: load the frozen dataset artifact persisted at training time.
+    minio_path = (dataset_job.result or {}).get("minio_path")
+    if minio_path:
+        try:
+            artifact = get_minio_service().load_ml_dataset(minio_path)
+            if (artifact
+                    and artifact.get("X_train") is not None
+                    and artifact.get("X_test") is not None):
+                return artifact
+            logger.warning(
+                "Persisted dataset %s is missing X_train/X_test; "
+                "falling back to regeneration", minio_path
+            )
+        except Exception as e:
+            logger.warning(
+                "Could not load persisted dataset %s (%s); "
+                "falling back to regeneration from params", minio_path, e
+            )
+
+    # 2. Fallback: regenerate from params, constrained to the model's feature set.
     from app.ml.training.dataset_generator import DatasetGenerator
-    return DatasetGenerator(db).generate_training_dataset(**dataset_job.params)
+    result = DatasetGenerator(db).generate_training_dataset(**dataset_job.params)
+
+    model_features = (
+        (job.result or {}).get("feature_names")
+        or (dataset_job.result or {}).get("feature_names")
+    )
+    if model_features:
+        for key in ("X_train", "X_test", "X_train_scaled", "X_test_scaled"):
+            df = result.get(key)
+            if df is not None and hasattr(df, "columns"):
+                # Add any feature the drifted data no longer produces as 0 so the
+                # column set still matches what the model expects, then order it.
+                for feat in model_features:
+                    if feat not in df.columns:
+                        df[feat] = 0.0
+                result[key] = df[list(model_features)]
+        result["feature_names"] = list(model_features)
+    return result
 
 
 def _reverse_lookup_job_by_model_version(db: Session, model_name: str, version: str) -> Optional[TrainingJob]:
@@ -181,6 +233,172 @@ def _decode_scorecard_id(scorecard_id: str):
         return model_name, version
     except Exception:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid scorecard_id: {scorecard_id}")
+
+
+@router.get("/models/{job_id}/sample-patient")
+async def get_sample_patient(
+    job_id: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_active_user)
+):
+    """
+    Return one real patient's feature values, drawn at random from this model's
+    held-out test split, so a patient-input form can be auto-filled instead of
+    requiring manual entry. Values come from the actual deterministic train/test
+    split the model was trained on - never fabricated.
+    """
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Training job not found: {job_id}")
+
+    try:
+        dataset_result = _regenerate_dataset_for_job(db, job)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No test data available to sample a patient from for this model: {e}"
+        )
+
+    X_test = dataset_result.get("X_test")
+    if X_test is None or len(X_test) == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No test data available for this model")
+
+    y_test = dataset_result.get("y_test")
+    row_idx = np.random.randint(0, len(X_test))
+    row = X_test.iloc[row_idx]
+
+    patient_data = {}
+    for col, val in row.items():
+        if isinstance(val, (np.integer,)):
+            patient_data[col] = int(val)
+        elif isinstance(val, (np.floating,)):
+            patient_data[col] = float(val)
+        else:
+            patient_data[col] = val
+
+    true_label = None
+    if y_test is not None:
+        try:
+            true_label = y_test.iloc[row_idx] if hasattr(y_test, 'iloc') else y_test[row_idx]
+            true_label = int(true_label) if not isinstance(true_label, str) else true_label
+        except Exception:
+            true_label = None
+
+    # Map the encoded true label back to its real class name (e.g. 0 -> "Mild",
+    # or the organ-involvement class name) so the UI shows the same vocabulary
+    # as the model's predicted_class, instead of a bare index.
+    meta = dataset_result.get("metadata") or {}
+    le = dataset_result.get("label_encoder")
+    class_labels = meta.get("label_encoder_classes")
+    if not class_labels and le is not None and hasattr(le, "classes_"):
+        try:
+            class_labels = le.classes_.tolist()
+        except Exception:
+            class_labels = None
+    true_label_name = None
+    if true_label is not None and class_labels:
+        try:
+            if isinstance(true_label, str):
+                true_label_name = true_label
+            elif 0 <= int(true_label) < len(class_labels):
+                true_label_name = str(class_labels[int(true_label)])
+        except Exception:
+            true_label_name = None
+
+    return {
+        "patient_data": patient_data,
+        "true_label": true_label,
+        "true_label_name": true_label_name,
+        "class_labels": class_labels,
+        "source": "held_out_test_set"
+    }
+
+
+@router.post("/models/{job_id}/predict-own-test-set")
+async def predict_on_own_test_set(
+    job_id: str,
+    max_records: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_researcher_or_admin)
+):
+    """
+    Run batch prediction against this model's OWN held-out test split, instead
+    of requiring a separate dataset to be uploaded first. Lets Batch Prediction
+    be used immediately after training/promoting a model, with no upload step.
+    """
+    job = db.query(TrainingJob).filter(TrainingJob.job_id == job_id).first()
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Training job not found: {job_id}")
+
+    artifact_paths = job.artifact_paths or []
+    if not artifact_paths:
+        result_data = job.result or {}
+        single_path = result_data.get("model_artifact_path", "")
+        if single_path:
+            artifact_paths = [single_path]
+    if not artifact_paths:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"No model artifacts found for job {job_id}.")
+
+    parts = artifact_paths[0].split("/")
+    if len(parts) < 2:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Unexpected artifact path format: {artifact_paths[0]}")
+    minio_model_name, minio_version = parts[0], parts[1]
+
+    def _run():
+        dataset_result = _regenerate_dataset_for_job(db, job)
+        X_test = dataset_result.get("X_test")
+        if X_test is None or len(X_test) == 0:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No test data available for this model")
+        y_test = dataset_result.get("y_test")
+
+        X_sample = X_test.iloc[:max_records] if max_records else X_test
+        patients_data = []
+        for _, row in X_sample.iterrows():
+            rec = {}
+            for col, val in row.items():
+                if isinstance(val, (np.integer,)):
+                    rec[col] = int(val)
+                elif isinstance(val, (np.floating,)):
+                    rec[col] = float(val)
+                else:
+                    rec[col] = val
+            patients_data.append(rec)
+
+        from app.services.ml_inference_service import MLInferenceService
+        inference_service = MLInferenceService(db)
+        results = inference_service.predict_batch(
+            model_name=minio_model_name,
+            version=minio_version,
+            patient_data_list=patients_data
+        )
+
+        true_labels = None
+        if y_test is not None:
+            y_sample = y_test.iloc[:max_records] if max_records else y_test
+            true_labels = [int(v) if not isinstance(v, str) else v for v in y_sample.tolist()]
+
+        return results, true_labels, len(patients_data)
+
+    try:
+        predictions, true_labels, total = await run_in_threadpool(_run)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"predict-own-test-set error for job {job_id}: {e}", exc_info=True)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Batch prediction failed: {str(e)}")
+
+    for i, pred in enumerate(predictions):
+        pred["record_id"] = i + 1
+        if true_labels is not None and i < len(true_labels):
+            pred["true_label"] = true_labels[i]
+
+    return {
+        "predictions": predictions,
+        "total_predictions": total,
+        "source": "held_out_test_set"
+    }
 
 
 def _group_bin_tables(
@@ -471,7 +689,11 @@ async def generate_batch_scorecards(
 async def generate_dynamic_scorecard_route(
     request: DynamicScorecardRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(require_researcher_or_admin)
+    # Any authenticated user — matches the other /scorecard routes (calculate,
+    # bin-tables, risk-stratification). The clinician Patient Scoring page needs
+    # to auto-generate a scorecard (with safe defaults) to score a patient; the
+    # result is idempotent and cached to MinIO per model+version+config.
+    current_user: User = Depends(get_current_active_user)
 ):
     """
     Generate a research-grade white-box scorecard with dynamic binning for a
@@ -485,14 +707,18 @@ async def generate_dynamic_scorecard_route(
     """
     try:
         job, model_name, version = _resolve_model_id_to_minio(db, request.model_id)
-        dataset_result = _regenerate_dataset_for_job(db, job)
+        # Dataset regeneration + dynamic-binning fit are CPU-heavy synchronous
+        # pandas/sklearn work - off-thread so they don't freeze the single
+        # event loop (and every other in-flight request) while they run.
+        dataset_result = await run_in_threadpool(_regenerate_dataset_for_job, db, job)
 
         threshold_strategy = request.threshold_strategy
         if threshold_strategy is None:
             threshold_strategy = 'youden' if request.use_youden_optimization else 'median'
 
         scorecard_service = ClinicalScorecardService(db)
-        result = scorecard_service.generate_dynamic_scorecard(
+        result = await run_in_threadpool(
+            scorecard_service.generate_dynamic_scorecard,
             model_name=model_name,
             version=version,
             X_train=dataset_result["X_train"],
@@ -573,6 +799,7 @@ async def get_scorecard_risk_stratification(
             "sensitivity": threshold_metrics.get("sensitivity"),
             "specificity": threshold_metrics.get("specificity"),
             "test_performance": scorecard_config.get("test_performance"),
+            "base_model_performance": scorecard_config.get("base_model_test_performance"),
             "class_binarization": scorecard_config.get("class_binarization")
         }
 
@@ -597,7 +824,8 @@ async def calculate_patient_score_route(
     try:
         model_name, version = _decode_scorecard_id(scorecard_id)
         scorecard_service = ClinicalScorecardService(db)
-        return scorecard_service.score_patient_dynamic(
+        return await run_in_threadpool(
+            scorecard_service.score_patient_dynamic,
             model_name=model_name,
             version=version,
             patient_data=request.patient_data,
@@ -895,7 +1123,15 @@ async def list_available_models(
                     'cv_auc': metadata.get('cv_auc', 0.0),
                     'available': True
                 })
-            except:
+            except Exception as e:
+                # Narrow from a bare except (which also swallowed KeyboardInterrupt/
+                # SystemExit) and log the real cause, so a genuine metadata-load
+                # failure is diagnosable instead of silently showing the model as
+                # unavailable.
+                logger.warning(
+                    "Model %s/%s marked unavailable: metadata load failed: %s",
+                    model_name, version, e
+                )
                 models_info.append({
                     'model_name': model_name,
                     'version': version,

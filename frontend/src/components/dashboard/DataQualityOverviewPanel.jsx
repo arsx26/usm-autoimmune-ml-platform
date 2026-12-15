@@ -2,24 +2,20 @@ import { AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 export function DataQualityOverviewPanel({ data, compact = false }) {
-  const { missingPercent = 0, classImbalance = {}, dataSources = {} } = data || {};
+  const { classImbalance = {}, dataSources = {} } = data || {};
 
-  const missing = Number(missingPercent) || 0;
-  const labeledPct = classImbalance.hospital_a;      // % of records labeled
-  const unlabeledPct = classImbalance.hospital_b;    // % of records still unlabeled
+  // This panel reports labeling completeness — the one data-readiness signal we
+  // can measure honestly. We do NOT claim a "missing values" / "outlier" rate,
+  // because nothing behind this computes one.
+  const labeledPct = Math.round(classImbalance.hospital_a ?? 0);   // % labeled
+  const unlabeledPct = Math.round(classImbalance.hospital_b ?? 0); // % unlabeled
   const sourceCount = dataSources.count;
 
-  // Data-driven recommendation (no hardcoded column names / thresholds-as-facts)
-  const highMissing = missing >= 10;
-  const someUnlabeled = unlabeledPct != null && unlabeledPct > 20;
+  // Data-driven recommendation
+  const someUnlabeled = unlabeledPct > 20;
 
   let rec;
-  if (highMissing) {
-    rec = {
-      tone: 'warn',
-      text: `High missing values detected (${missing.toFixed(1)}%). Recommendation: run data cleaning before training.`,
-    };
-  } else if (someUnlabeled) {
+  if (someUnlabeled) {
     rec = {
       tone: 'warn',
       text: `${unlabeledPct}% of records are still unlabeled. Recommendation: complete labeling to improve model coverage.`,
@@ -27,7 +23,7 @@ export function DataQualityOverviewPanel({ data, compact = false }) {
   } else {
     rec = {
       tone: 'ok',
-      text: 'No major data-quality issues detected. Dataset looks ready for training.',
+      text: 'Labeling is largely complete. Dataset looks ready for training.',
     };
   }
 
@@ -55,17 +51,17 @@ export function DataQualityOverviewPanel({ data, compact = false }) {
         </button>
       </div>
 
-      {/* Missing Data Section */}
+      {/* Labeling completeness */}
       <div className={compact ? 'mb-4' : 'mb-6'}>
         <div className="flex items-baseline gap-3 mb-2">
-          <span className="text-4xl font-bold text-gray-900">{missing.toFixed(1)}%</span>
-          <span className="text-gray-600 font-medium">Missing Data</span>
+          <span className="text-4xl font-bold text-gray-900">{labeledPct}%</span>
+          <span className="text-gray-600 font-medium">Records labeled</span>
         </div>
 
         <div className="h-2 bg-slate-100 rounded-full overflow-hidden mb-3">
           <div
             className="h-full rounded-full"
-            style={{ width: `${Math.min(missing, 100)}%`, background: 'linear-gradient(to right, #4A1259, #9C27B0, #C2185B)' }}
+            style={{ width: `${Math.min(labeledPct, 100)}%`, background: 'linear-gradient(to right, #4A1259, #9C27B0, #C2185B)' }}
           />
         </div>
 
@@ -74,9 +70,7 @@ export function DataQualityOverviewPanel({ data, compact = false }) {
           {sourceCount != null && (
             <span>● {sourceCount} data source{sourceCount === 1 ? '' : 's'}</span>
           )}
-          {labeledPct != null && unlabeledPct != null && (
-            <span>● {labeledPct}% labeled / {unlabeledPct}% unlabeled</span>
-          )}
+          <span>● {labeledPct}% labeled / {unlabeledPct}% unlabeled</span>
         </div>
       </div>
 

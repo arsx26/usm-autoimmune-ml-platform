@@ -3,6 +3,7 @@ ML Explainability & Conversational AI API Endpoints
 USMA-50: SHAP explanations + Gemma-4-E4B smart interface
 """
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, Field
@@ -226,7 +227,11 @@ async def explain_by_job_id(
         logger.info(f"SHAP by-job: job={request.job_id}, minio_model={minio_model_name}, version={minio_version}")
 
         shap_service = SHAPExplainerService(db)
-        result = shap_service.explain_prediction(
+        # SHAP (esp. KernelExplainer) is CPU-heavy and synchronous - off-thread
+        # so it doesn't freeze the single event loop for every other request
+        # (login, health checks, ...) while it runs.
+        result = await run_in_threadpool(
+            shap_service.explain_prediction,
             model_name=minio_model_name,
             version=minio_version,
             patient_data=request.patient_data,
@@ -285,8 +290,10 @@ def _compute_feature_importance(
             detail=f"Job {job_id} is not completed (status: {job.status})"
         )
 
-    # Researchers may only browse importance for their own jobs; admins see all.
-    if current_user.role != 'admin' and job.user_id != current_user.id:
+    # Researchers may only browse importance for their own jobs. Admins and
+    # clinicians see all — a clinician reviewing a model never trained it
+    # themselves, so this is the whole point of the Explainability page for them.
+    if current_user.role not in ('admin', 'clinician') and job.user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You can only view feature importance for your own training jobs"
@@ -486,7 +493,10 @@ async def chat_with_ai(
             logger.warning(f"Could not enrich chat context from DB: {ctx_err}")
         # ────────────────────────────────────────────────────────────────
 
-        result = gemma_service.chat(
+        # Gemma generation is a long-running synchronous call - off-thread for
+        # the same reason as the SHAP call above.
+        result = await run_in_threadpool(
+            gemma_service.chat,
             user_message=request.message,
             context=enriched_context,
             conversation_history=history,
@@ -533,7 +543,8 @@ async def explain_prediction_natural_language(
     try:
         gemma_service = GemmaConversationalService(db)
         
-        explanation = gemma_service.explain_prediction(
+        explanation = await run_in_threadpool(
+            gemma_service.explain_prediction,
             prediction_result=request.prediction_result,
             shap_explanation=request.shap_explanation
         )
@@ -578,7 +589,8 @@ async def ask_clinical_question(
     try:
         gemma_service = GemmaConversationalService(db)
         
-        answer = gemma_service.answer_clinical_question(
+        answer = await run_in_threadpool(
+            gemma_service.answer_clinical_question,
             question=request.question,
             patient_context=request.patient_context
         )

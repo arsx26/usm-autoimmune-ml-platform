@@ -4,6 +4,7 @@ Handles user registration, login, token management with refresh tokens
 """
 from fastapi import APIRouter, Depends, HTTPException, status, Header
 from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta, timezone
@@ -43,7 +44,7 @@ def _password_fingerprint(hashed_password: str) -> str:
 router = APIRouter()
 
 # Roles a user may pick for themselves at public registration (never "admin")
-SELF_SERVICE_ROLES = {"researcher", "viewer"}
+SELF_SERVICE_ROLES = {"researcher", "viewer", "clinician"}
 
 
 @router.post("/register", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
@@ -210,8 +211,14 @@ async def login(
     """
     # Find user
     user = db.query(User).filter(User.username == form_data.username).first()
-    
-    if not user or not verify_password(form_data.password, user.hashed_password):
+
+    # bcrypt is CPU-bound and synchronous - this is an async endpoint on a
+    # single-worker event loop, so run it off-thread or it blocks every other
+    # in-flight request (login, health checks, everything) for its duration.
+    password_ok = user and await run_in_threadpool(
+        verify_password, form_data.password, user.hashed_password
+    )
+    if not user or not password_ok:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",

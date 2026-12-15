@@ -11,9 +11,42 @@ from app.core.database import get_db
 from app.api.deps import get_current_active_user
 from app.models.user import User
 from app.models.training_job import TrainingJob, JobStatus
+from app.models.pipeline_run import PipelineRun
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+# Shared across the comment and sign-off sections below.
+ARTIFACT_LINK = {
+    "labeling_ruleset": "/data-preparation",
+    "preprocessing_run": "/ml-prep-workflow",
+    "trained_model": "/training",
+    "scorecard": "/scorecard",
+    "pipeline_run": "/review",
+}
+ARTIFACT_LABEL = {
+    "labeling_ruleset": "labeling rules",
+    "preprocessing_run": "a preprocessing run",
+    "trained_model": "a trained model",
+    "scorecard": "a scorecard",
+    "pipeline_run": "an ML prep run",
+}
+
+
+def _resolve_artifact_owner_id(db: Session, artifact_type: str, artifact_id: str):
+    """Who should be notified about activity on this artifact — the
+    researcher who trained the model, or who owns the batch it was prepped
+    from. labeling_ruleset/preprocessing_run are addressed by the same
+    batch_id as pipeline_run, so they share the PipelineRun lookup.
+    Returns None for types with no persisted owner (e.g. scorecard, which
+    is a session-scoped calculation, not a stored, owned artifact)."""
+    if artifact_type == "trained_model":
+        job = db.query(TrainingJob).filter(TrainingJob.job_id == artifact_id).first()
+        return job.user_id if job else None
+    if artifact_type in ("pipeline_run", "labeling_ruleset", "preprocessing_run"):
+        run = db.query(PipelineRun).filter(PipelineRun.batch_id == artifact_id).first()
+        return run.created_by_id if run else None
+    return None
 
 
 def _fmt_model(raw: str) -> str:
@@ -111,7 +144,7 @@ async def get_notifications(
 
     # ── 2. Recent dataset uploads ─────────────────────────────────────────────
     try:
-        from app.models.flexible_schema import FlexibleDatasetWide
+        from app.models.flexible_data import FlexibleDatasetWide
         from sqlalchemy import func
 
         rows = (
@@ -121,7 +154,7 @@ async def get_notifications(
                 func.max(FlexibleDatasetWide.created_at).label("uploaded_at"),
             )
             .filter(
-                FlexibleDatasetWide.uploaded_by == current_user.id,
+                FlexibleDatasetWide.created_by == current_user.id,
                 FlexibleDatasetWide.created_at >= cutoff,
             )
             .group_by(FlexibleDatasetWide.import_batch_id)
@@ -182,6 +215,118 @@ async def get_notifications(
 
     except Exception as exc:
         logger.warning(f"[Notifications] predictions error: {exc}")
+
+    # ── 4. Clinical review comments ────────────────────────────────────────
+    try:
+        from app.models.comment import Comment
+
+        recent_comments = (
+            db.query(Comment)
+            .filter(Comment.created_at >= cutoff)
+            .order_by(Comment.created_at.desc())
+            .limit(20)
+            .all()
+        )
+
+        for c in recent_comments:
+            # Clinicians can't open the researcher-only wizard pages
+            # (/training, /data-preparation, /ml-prep-workflow) that
+            # ARTIFACT_LINK points non-clinicians to — send them to the
+            # Review page instead, where the same comment thread is
+            # embedded. Scorecard stays as-is; it's clinician-accessible.
+            if current_user.role == "clinician" and c.artifact_type != "scorecard":
+                link = "/review"
+            else:
+                link = ARTIFACT_LINK.get(c.artifact_type, "/dashboard")
+            label = ARTIFACT_LABEL.get(c.artifact_type, "an item")
+            owner_id = _resolve_artifact_owner_id(db, c.artifact_type, c.artifact_id)
+            # Scope to the researcher who actually owns this model/batch. For
+            # artifact types with no persisted owner (e.g. scorecard, a
+            # session-scoped calculation), fall back to notifying anyone
+            # who isn't the author, same as before this was scoped.
+            is_my_artifact = owner_id is not None and owner_id == current_user.id
+            is_unowned_type = owner_id is None
+
+            if c.author_id != current_user.id and (is_my_artifact or is_unowned_type):
+                author_name = (c.author.full_name or c.author.username) if c.author else "Someone"
+                if c.author_role == "clinician" and is_my_artifact:
+                    what = "Model" if c.artifact_type == "trained_model" else "Data"
+                    title = f"Clinician Commented On Your {what}"
+                    message = f'{author_name} flagged something on {label}: "{c.body[:100]}"'
+                else:
+                    title = "New Clinical Review Comment"
+                    message = f"{author_name} commented on {label}"
+                notifications.append({
+                    "id":       f"comment_{c.id}",
+                    "type":     "comment_new",
+                    "title":    title,
+                    "message":  message,
+                    "timestamp": c.created_at.isoformat(),
+                    "link":     link,
+                    "severity": "info",
+                })
+
+            if c.status == "resolved" and c.author_id == current_user.id and c.resolved_by_id != current_user.id:
+                resolver_name = (c.resolved_by.full_name or c.resolved_by.username) if c.resolved_by else "The team"
+                notifications.append({
+                    "id":       f"comment_resolved_{c.id}",
+                    "type":     "comment_resolved",
+                    "title":    "Comment Resolved",
+                    "message":  f"{resolver_name} resolved your comment on {label}",
+                    "timestamp": (c.resolved_at or c.created_at).isoformat(),
+                    "link":     link,
+                    "severity": "success",
+                })
+
+    except Exception as exc:
+        logger.warning(f"[Notifications] comments error: {exc}")
+
+    # ── 5. Clinical sign-offs (the researcher/owner side was previously never
+    #       told a clinician had signed off or flagged a concern) ────────────
+    try:
+        from app.models.review_signoff import ReviewSignOff
+
+        recent_signoffs = (
+            db.query(ReviewSignOff)
+            .filter(ReviewSignOff.signed_at >= cutoff)
+            .order_by(ReviewSignOff.signed_at.desc())
+            .limit(20)
+            .all()
+        )
+
+        for s in recent_signoffs:
+            owner_id = _resolve_artifact_owner_id(db, s.artifact_type, s.artifact_id)
+
+            if owner_id is None or owner_id != current_user.id or s.signed_by_id == current_user.id:
+                continue
+
+            link = ARTIFACT_LINK.get(s.artifact_type, "/review")
+            label = ARTIFACT_LABEL.get(s.artifact_type, "an item")
+            signer_name = (s.signed_by.full_name or s.signed_by.username) if s.signed_by else "A clinician"
+
+            if s.status == "concerns":
+                notifications.append({
+                    "id":       f"signoff_{s.artifact_type}_{s.artifact_id}",
+                    "type":     "signoff_concerns",
+                    "title":    "Clinical Concern Flagged",
+                    "message":  f"{signer_name} flagged concerns on your {label}" + (f": \"{s.note[:100]}\"" if s.note else ""),
+                    "timestamp": s.signed_at.isoformat(),
+                    "link":     link,
+                    "severity": "warning",
+                })
+            else:
+                notifications.append({
+                    "id":       f"signoff_{s.artifact_type}_{s.artifact_id}",
+                    "type":     "signoff_reasonable",
+                    "title":    "Signed Off",
+                    "message":  f"{signer_name} signed off on your {label} as clinically reasonable",
+                    "timestamp": s.signed_at.isoformat(),
+                    "link":     link,
+                    "severity": "success",
+                })
+
+    except Exception as exc:
+        logger.warning(f"[Notifications] sign-offs error: {exc}")
 
     # ── Sort newest first, cap at limit ──────────────────────────────────────
     notifications.sort(key=lambda n: n.get("timestamp", ""), reverse=True)

@@ -3,6 +3,8 @@ Enhanced Multi-Format Upload API Endpoint
 Supports: CSV, Excel, JSON, XML, Parquet, PDF, Images, Word, TXT
 Integrates: Qwen-VL for OCR, validation queue, audit trail
 """
+import logging
+logger = logging.getLogger(__name__)
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, BackgroundTasks
 from sqlalchemy.orm import Session
 from typing import Optional, List
@@ -29,7 +31,7 @@ def get_qwen_service():
         try:
             _qwen_service = QwenOCRService(use_vision=True, use_embeddings=True)
         except Exception as e:
-            print(f"Warning: Qwen OCR not available: {e}")
+            logger.warning(f"Warning: Qwen OCR not available: {e}")
     return _qwen_service
 
 
@@ -139,7 +141,7 @@ async def upload_multi_format_file(
                                 "document_type": qwen_result.metadata.get('document_type', 'unknown')
                             }
                     except Exception as e:
-                        print(f"Qwen OCR failed: {e}")
+                        logger.warning(f"Qwen OCR failed: {e}")
             
             result = {
                 "file_id": temp_filename,

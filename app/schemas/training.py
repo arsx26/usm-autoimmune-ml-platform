@@ -88,6 +88,7 @@ class BaseModelTrainingRequest(BaseModel):
     n_trials: int = Field(default=100, ge=10, le=500, description="Number of Optuna trials")
     cv_folds: int = Field(default=5, ge=3, le=10, description="Number of CV folds")
     use_selected_features: bool = Field(default=True, description="Use LASSO-selected features")
+    forked_from_job_id: Optional[str] = Field(default=None, description="Set when this run's settings were seeded from another researcher's completed job")
 
 
 class BaseModelTrainingResponse(BaseModel):
@@ -111,6 +112,7 @@ class EnsembleTrainingRequest(BaseModel):
     meta_learner_type: Optional[str] = Field(default='logistic_regression', description="Meta-learner type: logistic_regression, xgboost, lightgbm, random_forest, mlp, ridge, elastic_net")
     target_column: Optional[str] = Field(default='labels_disease_classification', description="Target variable column name")
     batch_id: Optional[str] = Field(default=None, description="Original batch ID for metadata (optional)")
+    forked_from_job_id: Optional[str] = Field(default=None, description="Set when this run's settings were seeded from another researcher's completed job")
 
 
 class EnsembleTrainingResponse(BaseModel):
@@ -192,6 +194,11 @@ class TrainedModelInfo(BaseModel):
     meta_learner_type: Optional[str] = None  # ensemble only: which meta-learner combined the base models
     is_promoted: bool = False  # gates selection in clinical-facing pages (Batch Prediction, Patient Scoring)
     promoted_at: Optional[datetime] = None
+    user_id: Optional[int] = None
+    username: Optional[str] = None
+    user_full_name: Optional[str] = None
+    forked_from_job_id: Optional[str] = None
+    dataset_id: Optional[str] = None  # job.dataset_id - the batch this model was trained on, for cross-researcher "continue & retrain"
 
 
 class ModelListResponse(BaseModel):
@@ -310,6 +317,8 @@ class PredictionResponse(BaseModel):
     predicted_class_index: int  # Numeric class index (0, 1, 2)
     severity_category: str  # Same as prediction for SLE severity
     class_mapping: Dict[str, int]  # Maps class names to indices
+    record_id: Optional[str] = None  # Which uploaded row this prediction is for
+    medications: Optional[Dict[str, Any]] = None  # Raw medication-related columns from that row, if any (only available when predicting from an uploaded dataset, not the model's own test split)
 
 
 class BatchPredictionRequest(BaseModel):

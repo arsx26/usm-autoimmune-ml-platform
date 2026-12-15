@@ -78,5 +78,9 @@ class TrainingJob(Base):
     is_promoted = Column(Boolean, nullable=False, default=False)
     promoted_at = Column(DateTime, nullable=True)
 
+    # Cross-researcher continuation: set when this job's settings were seeded
+    # from another researcher's completed job via the fork-prefill flow.
+    forked_from_job_id = Column(String(36), ForeignKey("training_jobs.job_id"), nullable=True)
+
     def __repr__(self):
         return f"<TrainingJob {self.job_id} - {self.job_type} - {self.status}>"

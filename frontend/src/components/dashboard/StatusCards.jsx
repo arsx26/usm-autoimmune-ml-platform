@@ -1,5 +1,6 @@
 import { AlertTriangle, Brain, Cpu, Activity, CheckCircle2, Database } from 'lucide-react';
 import { motion } from 'framer-motion';
+import * as Tooltip from '@radix-ui/react-tooltip';
 
 export function DatasetStatusCard({ count }) {
   return (
@@ -23,9 +24,12 @@ export function DatasetStatusCard({ count }) {
   );
 }
 
-export function DataQualityCard({ issues, missingPercent }) {
+export function DataQualityCard({ issues, labeledPct = 0 }) {
+  // "issues" = records still awaiting labels (a real count). We deliberately do
+  // not surface fabricated missing-cell / outlier estimates here.
+  const allLabeled = issues === 0;
   return (
-    <div 
+    <div
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
         background: 'linear-gradient(135deg, #FFF8FE 0%, #F9EDFD 60%, #F3E0F9 100%)',
@@ -34,12 +38,14 @@ export function DataQualityCard({ issues, missingPercent }) {
       }}
     >
       <div className="flex items-center justify-start mb-3">
-        <span className="text-xs text-[#4a5568] uppercase tracking-wider font-semibold">Data Quality Issues</span>
+        <span className="text-xs text-[#4a5568] uppercase tracking-wider font-semibold">Records to Label</span>
       </div>
-      
+
       <div className="mb-2">
-        <div className="text-5xl font-bold text-[#0A0118] mb-2 leading-none">{issues}</div>
-        <div className="text-sm text-[#4a5568]">{missingPercent === 0 ? '0%' : `${missingPercent.toFixed(1)}%`} missing values</div>
+        <div className="text-5xl font-bold text-[#0A0118] mb-2 leading-none">{issues.toLocaleString()}</div>
+        <div className="text-sm text-[#4a5568]">
+          {allLabeled ? 'All records labeled' : `${Math.round(labeledPct)}% labeled so far`}
+        </div>
       </div>
     </div>
   );
@@ -159,8 +165,11 @@ export function GPUStatusCard({ percentage, used, total }) {
 export function BestModelCard({ auc, modelName, accuracy }) {
   const hasModel = auc != null && Number(auc) > 0;
   const aucText = hasModel ? Number(auc).toFixed(3) : '—';
+  // Near-perfect AUC on this kind of small clinical cohort is a red flag for
+  // overfitting, not a trophy — surface it rather than celebrate it.
+  const suspicious = hasModel && Number(auc) >= 0.99;
   const subtitle = hasModel
-    ? `${modelName || 'Best model'}${accuracy ? ` · ${Number(accuracy).toFixed(0)}% acc` : ''}`
+    ? `${modelName || 'Best model'}${accuracy != null ? ` · ${Number(accuracy).toFixed(0)}% acc` : ''}`
     : 'No model trained yet';
 
   return (
@@ -172,8 +181,13 @@ export function BestModelCard({ auc, modelName, accuracy }) {
         boxShadow: '0 4px 16px rgba(194,24,91,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
-      <div className="flex items-center justify-start mb-3">
+      <div className="flex items-center justify-between mb-3">
         <span className="text-xs text-[#4a5568] uppercase tracking-wider font-semibold">Best Model · AUC</span>
+        {suspicious && (
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 bg-amber-100/70 rounded-full px-2 py-0.5" title="Near-perfect AUC on a small cohort often signals overfitting — verify before relying on it.">
+            <AlertTriangle className="w-3 h-3" /> verify
+          </span>
+        )}
       </div>
 
       <div className="mb-2">

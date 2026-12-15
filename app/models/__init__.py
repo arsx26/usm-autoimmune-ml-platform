@@ -42,6 +42,13 @@ from app.models.disease_category import (
 from app.models.api_key import APIKey
 from app.models.audit_log import AuditLog, DataAccessLog
 
+# Clinical Review Workflow
+from app.models.comment import Comment
+from app.models.review_signoff import ReviewSignOff
+
+# Versioning / Lineage
+from app.models.pipeline_run import PipelineRun
+
 __all__ = [
     # Core
     "User",
@@ -52,7 +59,14 @@ __all__ = [
     "APIKey",
     "AuditLog",
     "DataAccessLog",
-    
+
+    # Clinical Review Workflow
+    "Comment",
+    "ReviewSignOff",
+
+    # Versioning / Lineage
+    "PipelineRun",
+
     # Legacy normalized (optional)
     "Patient",
     "Diagnosis",

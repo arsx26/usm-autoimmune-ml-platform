@@ -18,7 +18,7 @@ except ImportError:
     torch = None
 
 from app.core.database import get_db
-from app.api.deps import get_current_superuser, get_current_active_user
+from app.api.deps import get_current_superuser
 from app.models.user import User
 from app.models.patient import Patient
 from app.models import LabTestDefinition
@@ -202,7 +202,7 @@ async def get_pending_tests(
     file_id: Optional[int] = Query(None),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Get unmapped test columns that need approval"""
     manager = TestManager(db)
@@ -213,7 +213,7 @@ async def get_pending_tests(
 async def create_test(
     test: TestCreateRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Create new lab test definition"""
     manager = TestManager(db)
@@ -254,7 +254,7 @@ async def list_tests(
     limit: int = Query(50, ge=1, le=500),
     offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Get paginated list of lab tests"""
     manager = TestManager(db)
@@ -288,7 +288,7 @@ async def list_tests(
 async def get_test(
     test_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Get single test by ID"""
     manager = TestManager(db)
@@ -319,7 +319,7 @@ async def update_test(
     test_id: int,
     updates: TestUpdateRequest,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Update lab test definition"""
     manager = TestManager(db)
@@ -358,7 +358,7 @@ async def update_test(
 async def deactivate_test(
     test_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Deactivate lab test (soft delete)"""
     manager = TestManager(db)
@@ -386,7 +386,7 @@ async def deactivate_test(
 @router.get("/tests/meta/categories")
 async def get_test_categories(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Get list of all test categories"""
     manager = TestManager(db)
@@ -396,7 +396,7 @@ async def get_test_categories(
 @router.get("/tests/meta/stats")
 async def get_test_stats(
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(get_current_superuser)
 ):
     """Get test catalog statistics"""
     manager = TestManager(db)

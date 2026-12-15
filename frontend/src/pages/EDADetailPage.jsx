@@ -175,11 +175,11 @@ export default function EDADetailPage() {
         {/* Right side: Actions */}
         <div className="ml-auto flex items-center gap-3">
           <button
-            onClick={() => navigate('/data-catalog')}
+            onClick={() => navigate('/ml-preparation')}
             className="flex items-center gap-2 px-4 py-2 bg-white border-2 border-gray-200 rounded-lg text-sm font-medium text-black-text hover:border-purple-primary/40 transition-all"
           >
             <ArrowLeft className="w-4 h-4" />
-            Back to Catalog
+            Back to ML Queue
           </button>
           <button
             onClick={loadData}

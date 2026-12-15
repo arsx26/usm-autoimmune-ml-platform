@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel, Field
 
 from app.core.database import get_db
-from app.api.deps import get_current_active_user
+from app.api.deps import require_clinical_staff
 from app.models import User
 from app.services.query_service import QueryService
 
@@ -45,7 +45,7 @@ async def get_patient(
     patient_id: int,
     include_inactive: bool = Query(False, description="Include inactive records"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get complete patient record including:
@@ -85,7 +85,7 @@ async def search_patients(
     limit: int = Query(50, ge=1, le=500, description="Results per page"),
     offset: int = Query(0, ge=0, description="Page offset"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Search patients with flexible filters.
@@ -119,7 +119,7 @@ async def search_patients(
 async def get_patient_summary(
     patient_id: int,
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get patient summary including:
@@ -154,7 +154,7 @@ async def get_patient_labs(
     date_to: Optional[date] = Query(None, description="End date (YYYY-MM-DD)"),
     limit: int = Query(100, ge=1, le=1000, description="Maximum results"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get lab results for a patient with filters.
@@ -192,7 +192,7 @@ async def get_lab_trends(
     date_from: Optional[date] = Query(None, description="Start date"),
     date_to: Optional[date] = Query(None, description="End date"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get time-series trends for a specific test.
@@ -225,7 +225,7 @@ async def get_abnormal_results(
     patient_id: int,
     severity: Optional[str] = Query(None, description="Severity flag (H/L/HH/LL)"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get all abnormal lab results.
@@ -260,7 +260,7 @@ async def compare_test_results(
     date_from: Optional[date] = Query(None, description="Start date"),
     date_to: Optional[date] = Query(None, description="End date"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Compare test results across multiple patients.
@@ -291,7 +291,7 @@ async def get_test_statistics(
     test_code: str,
     disease_name: Optional[str] = Query(None, description="Filter by disease"),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Get aggregated statistics for a specific test.
@@ -328,7 +328,7 @@ async def query_disease_data(
     data_category: Optional[str] = Query(None, description="Data category"),
     limit: int = Query(100, ge=1, le=500),
     db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_active_user)
+    current_user: User = Depends(require_clinical_staff)
 ):
     """
     Query disease-specific JSONB data.

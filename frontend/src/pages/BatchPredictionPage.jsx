@@ -24,6 +24,8 @@ import DashboardLayout from '../components/DashboardLayout';
 import PageHeader from '../components/PageHeader';
 import { mlAPI, authAPI } from '../services/api';
 
+const OWN_TEST_SET = '__own_test_set__';
+
 export default function BatchPredictionPage() {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
@@ -77,8 +79,11 @@ export default function BatchPredictionPage() {
 
   const fetchDatasets = async () => {
     try {
-      const data = await mlAPI.listDatasets(50, 0);
-      setDatasets(data.datasets || []);
+      // /flexible/datasets lists dataset TYPE schemas (no id to predict against) -
+      // the actual uploaded batches (each with a real import_batch_id) come from
+      // /flexible/recent-uploads instead.
+      const data = await mlAPI.listUploadedDataBatches(50);
+      setDatasets(data.uploads || []);
     } catch (err) {
       console.error('Error fetching datasets:', err);
     }
@@ -100,9 +105,10 @@ export default function BatchPredictionPage() {
     setError(null);
 
     try {
-      // Call actual API endpoint using dataset_id
-      const response = await mlAPI.batchPredictByDataset(selectedModel.id, selectedDatasetId);
-      
+      const response = selectedDatasetId === OWN_TEST_SET
+        ? await mlAPI.predictOnOwnTestSet(selectedModel.id, 50)
+        : await mlAPI.batchPredictByDataset(selectedModel.id, selectedDatasetId);
+
       // Transform response to match expected format
       const predictionResults = {
         total_records: response.total_predictions || response.predictions?.length || 0,
@@ -232,36 +238,54 @@ export default function BatchPredictionPage() {
                 <h3 className="font-semibold text-base text-gray-800">Select Dataset</h3>
               </div>
               <div className={`${!selectedModel ? 'opacity-50 pointer-events-none' : ''}`}>
+                {/* Use the model's own held-out test data - works even with no uploads */}
+                <div
+                  onClick={() => setSelectedDatasetId(OWN_TEST_SET)}
+                  className={`p-4 rounded-xl border-2 cursor-pointer transition-all mb-3 ${
+                    selectedDatasetId === OWN_TEST_SET
+                      ? 'border-purple-600 bg-purple-50'
+                      : 'border-gray-200 bg-white hover:border-purple-300'
+                  }`}
+                >
+                  <div className="flex items-start justify-between">
+                    <div>
+                      <p className="font-medium text-sm text-gray-900">Use this model's own test data</p>
+                      <p className="text-xs text-gray-500 mt-0.5">No separate upload needed - predicts on the held-out test split from training.</p>
+                    </div>
+                    {selectedDatasetId === OWN_TEST_SET && <CheckCircle className="w-4 h-4 text-purple-600 flex-shrink-0 ml-2" />}
+                  </div>
+                </div>
+
                 {datasets.length === 0 ? (
                   <div className="text-center py-6 border border-dashed border-gray-200 rounded-lg">
                     <Layers className="w-8 h-8 text-gray-300 mx-auto mb-2" />
-                    <p className="text-sm text-gray-500">No datasets available in the system</p>
+                    <p className="text-sm text-gray-500">No separately uploaded datasets yet</p>
                     <button
                       onClick={() => navigate('/data-preparation')}
                       className="mt-3 text-sm text-purple-600 hover:text-purple-700 font-medium"
                     >
-                      Go to Data Preparation
+                      Upload one in Data Preparation
                     </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-3 gap-3">
                     {datasets.slice(0, 9).map((ds) => (
                       <div
-                        key={ds.id || ds.dataset_id}
-                        onClick={() => setSelectedDatasetId(ds.id || ds.dataset_id)}
+                        key={ds.id}
+                        onClick={() => setSelectedDatasetId(ds.id)}
                         className={`p-4 rounded-xl border-2 cursor-pointer transition-all ${
-                          selectedDatasetId === (ds.id || ds.dataset_id)
+                          selectedDatasetId === ds.id
                             ? 'border-purple-600 bg-purple-50'
                             : 'border-gray-200 bg-white hover:border-purple-300'
                         }`}
                       >
                         <div className="flex items-start justify-between mb-1">
                           <Database className="w-4 h-4 text-purple-400 mt-0.5" />
-                          {selectedDatasetId === (ds.id || ds.dataset_id) && (
+                          {selectedDatasetId === ds.id && (
                             <CheckCircle className="w-4 h-4 text-purple-600" />
                           )}
                         </div>
-                        <p className="font-medium text-sm text-gray-900 mt-2 truncate">{ds.name || ds.dataset_name}</p>
+                        <p className="font-medium text-sm text-gray-900 mt-2 truncate">{ds.file_name}</p>
                         <p className="text-xs text-gray-500 mt-0.5">{ds.row_count ? `${ds.row_count.toLocaleString()} rows` : 'Dataset'}</p>
                       </div>
                     ))}

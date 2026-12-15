@@ -24,6 +24,7 @@ from app.models.flexible_data import FlexibleDatasetWide, ImportPreviewStaging
 from app.services.preprocessing import DataPreprocessor
 from app.services.eda_analyzer import EDAAnalyzer
 from app.services.minio_service import get_minio_service
+from app.services.pipeline_run_service import append_preprocessing_step
 import logging
 
 logger = logging.getLogger(__name__)
@@ -96,9 +97,11 @@ async def upload_dataset(
     upload_dir = "/data/eda_uploads"
     os.makedirs(upload_dir, exist_ok=True)
     
-    # Generate unique filename
+    # Generate unique filename. Strip directory components from the
+    # client-supplied filename to prevent path traversal (arbitrary file write).
+    safe_filename = os.path.basename(file.filename or "upload")
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    stored_filename = f"{current_user.id}_{timestamp}_{file.filename}"
+    stored_filename = f"{current_user.id}_{timestamp}_{safe_filename}"
     file_path = os.path.join(upload_dir, stored_filename)
     
     # Save file
@@ -588,7 +591,9 @@ async def handle_missing_values(
                     flag_modified(record, 'data')
         
         db.commit()
-        
+        if not use_staging:
+            append_preprocessing_step(db, batch_id, "preprocess/missing-values", {"strategy": strategy, "threshold": threshold}, current_user.id)
+
         return {
             "success": True,
             "batch_id": batch_id,
@@ -600,7 +605,7 @@ async def handle_missing_values(
             },
             "data_source": "staging" if use_staging else "saved"
         }
-    
+
     except Exception as e:
         logger.error(f"Missing value handling failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Preprocessing failed: {str(e)}")
@@ -746,7 +751,9 @@ async def normalize_data(
                     flag_modified(record, 'data')
         
         db.commit()
-        
+        if not use_staging:
+            append_preprocessing_step(db, batch_id, "preprocess/normalize", {"method": method, "columns": columns}, current_user.id)
+
         return {
             "success": True,
             "batch_id": batch_id,
@@ -754,7 +761,7 @@ async def normalize_data(
             "normalization_report": clean_nan_values(report),
             "data_source": "staging" if use_staging else "saved"
         }
-    
+
     except Exception as e:
         logger.error(f"Normalization failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Normalization failed: {str(e)}")
@@ -900,7 +907,9 @@ async def winsorize_data(
                     flag_modified(record, 'data')
         
         db.commit()
-        
+        if not use_staging:
+            append_preprocessing_step(db, batch_id, "preprocess/winsorize", {"lower_percentile": lower_percentile, "upper_percentile": upper_percentile, "columns": columns}, current_user.id)
+
         return {
             "success": True,
             "batch_id": batch_id,
@@ -908,7 +917,7 @@ async def winsorize_data(
             "winsorization_report": clean_nan_values(report),
             "data_source": "staging" if use_staging else "saved"
         }
-    
+
     except Exception as e:
         logger.error(f"Winsorization failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Winsorization failed: {str(e)}")
@@ -993,7 +1002,9 @@ async def filter_high_missing_variables(
                 flag_modified(record, 'data')
         
         db.commit()
-        
+        if not use_staging:
+            append_preprocessing_step(db, batch_id, "preprocess/filter-variables", {"threshold": threshold}, current_user.id)
+
         return {
             "success": True,
             "batch_id": batch_id,
@@ -1001,7 +1012,7 @@ async def filter_high_missing_variables(
             "filtration_report": clean_nan_values(report),
             "data_source": "staging" if use_staging else "saved"
         }
-    
+
     except Exception as e:
         logger.error(f"Variable filtration failed: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Variable filtration failed: {str(e)}")
@@ -1142,13 +1153,15 @@ async def run_complete_preprocessing_pipeline(
                     flag_modified(record, 'data')
         
         db.commit()
-        
+        if not use_staging:
+            append_preprocessing_step(db, batch_id, "preprocess/complete-pipeline", config, current_user.id)
+
         logger.info(
             f"Complete preprocessing pipeline finished: "
             f"{pipeline_report['original_columns']} → {pipeline_report['final_columns']} columns, "
             f"{pipeline_report['original_rows']} rows preserved"
         )
-        
+
         return {
             "success": True,
             "batch_id": batch_id,

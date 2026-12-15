@@ -16,6 +16,8 @@ from sqlalchemy.orm import Session
 import logging
 import json
 
+from sklearn.metrics import accuracy_score, f1_score, roc_auc_score
+
 from app.services.minio_service import get_minio_service
 from app.ml.feature_engineering_pipeline import FeatureEngineeringPipeline
 from app.ml.scorecard.scorecard_generator import ScorecardGenerator
@@ -483,6 +485,20 @@ class ClinicalScorecardService:
     # RESEARCH-GRADE DYNAMIC SCORECARD SYSTEM
     # =================================================================
     
+    @staticmethod
+    def _high_risk_probability(model, X: pd.DataFrame, class_binarization: Optional[Dict]) -> np.ndarray:
+        """
+        Raw base-model probability of the HIGH_RISK outcome, consistent with
+        however the scorecard binarized the target (see class_binarization in
+        generate_dynamic_scorecard). Binary target: positive class (index 1) by
+        convention used throughout this service. Collapsed multi-class target:
+        1 - P(majority/low-risk class).
+        """
+        proba = model.predict_proba(X)
+        if class_binarization and 'majority_class_idx' in class_binarization:
+            return 1.0 - proba[:, class_binarization['majority_class_idx']]
+        return proba[:, 1] if proba.shape[1] > 1 else proba[:, 0]
+
     def generate_dynamic_scorecard(
         self,
         model_name: str,
@@ -551,6 +567,28 @@ class ClinicalScorecardService:
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
 
+            # The model expects exactly `feature_names`, but the regenerated
+            # dataset can be missing some of them (e.g. a column dropped when the
+            # dataset was re-derived). The SHAP/sample-patient paths already
+            # tolerate this by treating absent features as 0; mirror that here so
+            # a missing column yields a 0-filled band instead of crashing
+            # scorecard generation with a KeyError.
+            def _ensure_feature_columns(df):
+                if df is None or not feature_names:
+                    return df
+                missing = [c for c in feature_names if c not in df.columns]
+                if missing:
+                    logger.warning(
+                        f"Scorecard: {len(missing)} feature(s) missing from the "
+                        f"regenerated dataset, filling with 0: {missing}"
+                    )
+                    for c in missing:
+                        df[c] = 0.0
+                return df
+
+            X_train = _ensure_feature_columns(X_train)
+            X_test = _ensure_feature_columns(X_test)
+
             # The scorecard is fundamentally a binary risk tool (Youden Index,
             # 0-100 score, Low/High risk groups). For a multi-class target, collapse
             # it to binary ourselves rather than relying on ScorecardGenerator's
@@ -576,7 +614,8 @@ class ClinicalScorecardService:
                     y_test_fit = (y_test != majority_idx).astype(int)
                 class_binarization = {
                     'low_risk_class': low_risk_label,
-                    'high_risk_classes': high_risk_labels
+                    'high_risk_classes': high_risk_labels,
+                    'majority_class_idx': majority_idx
                 }
                 logger.info(
                     f"Collapsing {y_train.nunique()}-class target to binary risk for scorecard: "
@@ -638,6 +677,19 @@ class ClinicalScorecardService:
                 )
                 result['test_performance'] = test_performance
 
+                # Apples-to-apples: the underlying ML model's own Accuracy/F1/
+                # ROC-AUC on the same held-out test set, for a side-by-side
+                # comparison against the scorecard's sensitivity/specificity/
+                # Youden's J above.
+                base_proba = self._high_risk_probability(model, X_test[feature_names], class_binarization)
+                base_pred = (base_proba >= 0.5).astype(int)
+                result['base_model_test_performance'] = {
+                    'accuracy': float(accuracy_score(y_test_fit, base_pred)),
+                    'f1': float(f1_score(y_test_fit, base_pred, zero_division=0)),
+                    'roc_auc': float(roc_auc_score(y_test_fit, base_proba)) if y_test_fit.nunique() > 1 else None,
+                    'n_samples': int(len(y_test_fit))
+                }
+
             # Save scorecard to MinIO
             logger.info("Saving scorecard to MinIO...")
             scorecard_key = self._scorecard_storage_key(model_name, version)
@@ -674,21 +726,58 @@ class ClinicalScorecardService:
             # Reconstruct scorecard generator
             scorecard_gen = ScorecardGenerator.from_dict(scorecard_config['scorecard_config'])
 
+            # Load the base model too (same fold-aware lookup as
+            # generate_dynamic_scorecard) so we can return its raw probability
+            # alongside the scorecard's total score - the "combined output" the
+            # SME asked to see together.
+            model = None
+            for fold_id in range(10):
+                try:
+                    model = self.minio.load_model(model_name, version, fold_id=fold_id)
+                    break
+                except Exception:
+                    continue
+            if model is None:
+                model = self.minio.load_model(model_name, version)
+
             # Prepare patient data
             metadata = self.minio.load_metadata(model_name, version)
             feature_names = metadata.get('feature_names', [])
             
             df = pd.DataFrame([patient_data])
-            
-            # Apply feature engineering
-            if 'feature_pipeline_config' in metadata:
-                pipeline = FeatureEngineeringPipeline.from_config(metadata['feature_pipeline_config'])
-                df = pipeline.transform(df, is_inference=True)
-            
-            # Ensure all features present
+
+            # Values arriving from a web form (or any client that doesn't
+            # pre-cast) are strings - the bin-lookup comparisons below are
+            # numeric, so coerce every column now rather than failing deep
+            # inside the binning code with an opaque "'<' not supported
+            # between instances of 'float' and 'str'".
+            for col in df.columns:
+                df[col] = pd.to_numeric(df[col], errors='coerce')
+
+            # NOTE: deliberately do NOT re-apply the feature-engineering pipeline
+            # here. The scorecard is fit (in generate_dynamic_scorecard) on the
+            # regenerated dataset's feature columns AS-IS — that dataset already
+            # reflects the training-time feature engineering/scaling, and the
+            # model itself was trained on, and is scored on, that same
+            # representation. Patient values come from that same representation
+            # (get_sample_patient returns rows straight from the regenerated
+            # test split; the manual form mirrors those columns). Applying the
+            # pipeline again would transform the values a second time, so they'd
+            # land in the wrong bins (study patients were silently scoring 0) and
+            # be fed to the model in a representation it wasn't trained on. Score
+            # the patient in the exact representation the bins + model expect.
+
+            # Ensure all features present (a missing column scores as a 0-filled
+            # band, matching how generation 0-fills absent columns).
             for feat in feature_names:
                 if feat not in df.columns:
                     df[feat] = 0
+
+            missing_or_invalid = [f for f in feature_names if pd.isna(df[f]).any()]
+            if missing_or_invalid:
+                raise ValueError(
+                    f"Missing or non-numeric value(s) for required feature(s): {', '.join(missing_or_invalid)}"
+                )
             
             # Calculate score
             if return_breakdown:
@@ -705,13 +794,22 @@ class ClinicalScorecardService:
             risk_groups, _ = scorecard_gen.predict_risk_group(df[feature_names])
             risk_group = "HIGH_RISK" if risk_groups[0] == 1 else "LOW_RISK"
 
+            # Base model's own raw probability for this patient, so the
+            # Patient Calculator can show "both work together" - the
+            # scorecard's transparent points-based score next to the
+            # underlying ML model's probability.
+            base_model_probability = float(
+                self._high_risk_probability(model, df[feature_names], scorecard_config.get('class_binarization'))[0]
+            )
+
             result = {
                 'model_name': model_name,
                 'version': version,
                 'total_score': total_score,
                 'optimal_threshold': scorecard_gen.optimal_threshold_,
                 'risk_group': risk_group,
-                'risk_level': 1 if risk_group == "HIGH_RISK" else 0
+                'risk_level': 1 if risk_group == "HIGH_RISK" else 0,
+                'base_model_probability': base_model_probability
             }
             
             if return_breakdown:

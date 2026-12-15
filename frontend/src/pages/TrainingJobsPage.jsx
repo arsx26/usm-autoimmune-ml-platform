@@ -37,6 +37,7 @@ import {
 import DashboardLayout from '../components/DashboardLayout';
 import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
+import CommentThread from '../components/CommentThread';
 import { authAPI } from '../services/api';
 import { mlPreparationAPI, trainingAPI } from '../services/api-complete';
 import { flexibleAPI } from '../services/api';
@@ -1312,26 +1313,71 @@ function TrainingJobCard({ job, modelInfo, isExpanded, onToggle }) {
               <p className="text-sm text-gray-500">Training in progress — {job.progress || 0}% complete</p>
             </div>
           )}
-          {job.status === 'completed' && job.result && (
-            <div className="grid grid-cols-3 gap-2">
-              {[
-                { label: 'AUC-ROC (Test)', value: (job.result.test_auc ?? job.result.ensemble_test_auc)?.toFixed(3), color: 'text-purple-primary' },
-                { label: 'CV AUC (OOF)',   value: (job.result.oof_auc ?? job.result.ensemble_oof_auc)?.toFixed(3),  color: 'text-purple-primary/70' },
-                { label: 'Precision',      value: (job.result.test_precision ?? job.result.ensemble_test_precision)?.toFixed(3), color: 'text-blue-500' },
-                { label: 'Recall',         value: (job.result.test_recall ?? job.result.ensemble_test_recall)?.toFixed(3), color: 'text-amber' },
-                { label: 'F1 Score',       value: (job.result.test_f1 ?? job.result.ensemble_test_f1)?.toFixed(3), color: 'text-green' },
-                { label: 'Training Time',  value: job.result.training_time_seconds ? `${Math.round(job.result.training_time_seconds)}s` : null, color: 'text-black-text' },
-              ].filter(m => m.value != null).map(({ label, value, color }) => (
-                <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
-                  <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
-                  <div className={`text-sm font-bold ${color}`}>{value}</div>
-                </div>
-              ))}
-            </div>
-          )}
+          {job.status === 'completed' && job.result && (() => {
+            const cvAuc = job.result.oof_auc ?? job.result.ensemble_oof_auc;
+            const testAuc = job.result.test_auc ?? job.result.ensemble_test_auc;
+            const suspiciouslyHigh = (v) => v != null && v >= 0.99;
+            const cvMetrics = [
+              { label: 'AUC', value: cvAuc?.toFixed(3), suspicious: suspiciouslyHigh(cvAuc) },
+            ].filter(m => m.value != null);
+            const testMetrics = [
+              { label: 'AUC', value: testAuc?.toFixed(3), suspicious: suspiciouslyHigh(testAuc) },
+              { label: 'Precision', value: (job.result.test_precision ?? job.result.ensemble_test_precision)?.toFixed(3) },
+              { label: 'Recall', value: (job.result.test_recall ?? job.result.ensemble_test_recall)?.toFixed(3) },
+              { label: 'F1', value: (job.result.test_f1 ?? job.result.ensemble_test_f1)?.toFixed(3) },
+            ].filter(m => m.value != null);
+            const trainingTime = job.result.training_time_seconds ? `${Math.round(job.result.training_time_seconds)}s` : null;
+            return (
+              <div className="space-y-3">
+                {cvMetrics.length > 0 && (
+                  <div>
+                    <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide mb-1">Cross-Validation (Training)</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {cvMetrics.map(({ label, value, suspicious }) => (
+                        <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
+                          <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
+                          <div className={`text-sm font-bold flex items-center gap-1 ${suspicious ? 'text-amber-600' : 'text-purple-primary/70'}`}>
+                            {suspicious && <span title="Suspiciously high — check for data leakage">⚠️</span>}
+                            {value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {testMetrics.length > 0 && (
+                  <div>
+                    <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide mb-1">Held-Out Test Set</div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {testMetrics.map(({ label, value, suspicious }) => (
+                        <div key={label} className="bg-white rounded-lg px-3 py-2 border border-gray-100">
+                          <div className="text-[11px] text-gray-400 mb-0.5">{label}</div>
+                          <div className={`text-sm font-bold flex items-center gap-1 ${suspicious ? 'text-amber-600' : 'text-purple-primary'}`}>
+                            {suspicious && <span title="Suspiciously high — check for data leakage">⚠️</span>}
+                            {value}
+                          </div>
+                        </div>
+                      ))}
+                      {trainingTime && (
+                        <div className="bg-white rounded-lg px-3 py-2 border border-gray-100">
+                          <div className="text-[11px] text-gray-400 mb-0.5">Training Time</div>
+                          <div className="text-sm font-bold text-black-text">{trainingTime}</div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           {job.status === 'failed' && (
             <div className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">
               Error: {job.error_message || 'Training failed'}
+            </div>
+          )}
+          {job.status === 'completed' && job.job_id && (
+            <div className="mt-3">
+              <CommentThread artifactType="trained_model" artifactId={job.job_id} label={displayName} />
             </div>
           )}
         </div>
@@ -1971,29 +2017,43 @@ function HistoryJobCard({ job, sessionJobs, isExpanded, onToggle }) {
 
       {isExpanded && (
         <div className="px-4 py-3 border-t border-gray-100 bg-gray-50/50">
-          {/* Performance chart — only the metrics this job actually has */}
+          {/* Performance chart — split Cross-Validation (training) from the Held-Out Test Set, not blended */}
           {(() => {
-            const metrics = [
+            const cvMetrics = [
               { label: 'CV AUC (OOF)', value: job.oof_auc, color: '#7C3AED' },
+            ].filter(m => m.value != null);
+            const testMetrics = [
               { label: 'Test AUC', value: job.test_auc, color: '#3B82F6' },
               { label: 'Test F1', value: job.test_f1, color: '#0D9488' },
             ].filter(m => m.value != null);
-            if (metrics.length === 0) return null;
-            return (
-              <div className="mb-3 space-y-1.5">
-                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">Performance</div>
-                {metrics.map(m => (
-                  <div key={m.label} className="flex items-center gap-3">
-                    <div className="w-24 flex-shrink-0 text-[11px] text-gray-500">{m.label}</div>
-                    <div className="flex-1 h-2 rounded-full bg-gray-200/70 overflow-hidden">
-                      <div
-                        className="h-full rounded-full"
-                        style={{ width: `${Math.min(100, Math.max(0, m.value * 100))}%`, background: m.color }}
-                      />
+            const renderGroup = (title, metrics) => metrics.length === 0 ? null : (
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-gray-400 uppercase tracking-wide">{title}</div>
+                {metrics.map(m => {
+                  const suspicious = m.value >= 0.99;
+                  return (
+                    <div key={m.label} className="flex items-center gap-3">
+                      <div className="w-24 flex-shrink-0 text-[11px] text-gray-500">{m.label}</div>
+                      <div className="flex-1 h-2 rounded-full bg-gray-200/70 overflow-hidden">
+                        <div
+                          className="h-full rounded-full"
+                          style={{ width: `${Math.min(100, Math.max(0, m.value * 100))}%`, background: suspicious ? '#D97706' : m.color }}
+                        />
+                      </div>
+                      <div className={`w-16 flex-shrink-0 text-right text-[11px] font-bold flex items-center justify-end gap-1 ${suspicious ? 'text-amber-600' : 'text-gray-700'}`}>
+                        {suspicious && <span title="Suspiciously high — check for data leakage">⚠️</span>}
+                        {m.value.toFixed(3)}
+                      </div>
                     </div>
-                    <div className="w-12 flex-shrink-0 text-right text-[11px] font-bold text-gray-700">{m.value.toFixed(3)}</div>
-                  </div>
-                ))}
+                  );
+                })}
+              </div>
+            );
+            if (cvMetrics.length === 0 && testMetrics.length === 0) return null;
+            return (
+              <div className="mb-3 space-y-3">
+                {renderGroup('Cross-Validation (Training)', cvMetrics)}
+                {renderGroup('Held-Out Test Set', testMetrics)}
               </div>
             );
           })()}
@@ -2021,6 +2081,11 @@ function HistoryJobCard({ job, sessionJobs, isExpanded, onToggle }) {
               </div>
             )}
           </div>
+          {job.job_id && (
+            <div className="mt-3">
+              <CommentThread artifactType="trained_model" artifactId={job.job_id} label={modelInfo?.name || job.model_name} />
+            </div>
+          )}
         </div>
       )}
     </div>

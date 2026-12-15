@@ -103,7 +103,13 @@ class FlexiblePreviewService:
         
         # Auto-detect schema
         schema = self._detect_schema(df, dataset_type)
-        
+
+        # Non-blocking domain sanity check: flag (don't reject) data that
+        # doesn't look like SLE/autoimmune clinical data, so dynamic-schema
+        # flexibility is preserved but a user isn't left guessing why a
+        # training run on the wrong kind of data produced meaningless results.
+        domain_check = self._check_domain_relevance(df.columns.tolist())
+
         # Calculate expiration time (24 hours from now)
         expires_at = datetime.now() + timedelta(hours=24)
         
@@ -125,6 +131,7 @@ class FlexiblePreviewService:
             
             staging_record = ImportPreviewStaging(
                 session_id=session_id,
+                user_id=self.user_id,
                 dataset_type=dataset_type,
                 dataset_name=dataset_name,
                 row_data=cleaned_dict,
@@ -150,7 +157,8 @@ class FlexiblePreviewService:
             'column_count': len(df.columns),
             'schema': schema,
             'expires_at': expires_at.isoformat(),
-            'preview_url': f'/api/v1/preview/{session_id}'
+            'preview_url': f'/api/v1/preview/{session_id}',
+            'domain_check': domain_check
         }
     
     def get_preview_data(
@@ -519,6 +527,49 @@ class FlexiblePreviewService:
         else:
             return 'other'
     
+    # Groups of column-name keywords that indicate the uploaded data is
+    # actually SLE/autoimmune clinical data. We don't require all groups -
+    # just enough overlap to say "this looks like the expected domain."
+    _DOMAIN_FIELD_GROUPS = {
+        'disease_activity_index': ['sledai', 'bilag', 'sledai_2k', 'sledai2k'],
+        'acr_eular_criteria': ['acr', 'eular', 'criteria', 'malar_rash', 'discoid', 'photosensitiv', 'oral_ulcer', 'arthritis', 'serositis'],
+        'autoimmune_lab_markers': ['ana', 'anti_dsdna', 'anti-dsdna', 'dsdna', 'c3', 'c4', 'complement', 'anti_sm', 'anti_ro', 'anti_la', 'esr', 'crp'],
+    }
+
+    def _check_domain_relevance(self, columns: List[str]) -> Dict[str, Any]:
+        """
+        Non-blocking sanity check: does this look like SLE/autoimmune clinical
+        data? The platform deliberately has no hardcoded schema, so this never
+        blocks an upload - it only flags when none of the expected field
+        groups (disease activity index, ACR/EULAR criteria items, autoimmune
+        lab markers) appear anywhere in the uploaded columns, which usually
+        means the wrong kind of dataset was uploaded.
+        """
+        cols_lower = [c.lower() for c in columns]
+        matched_groups = {}
+        for group_name, keywords in self._DOMAIN_FIELD_GROUPS.items():
+            matches = [c for c in cols_lower if any(kw in c for kw in keywords)]
+            if matches:
+                matched_groups[group_name] = matches
+
+        matched_count = len(matched_groups)
+        total_groups = len(self._DOMAIN_FIELD_GROUPS)
+        is_likely_sle_data = matched_count >= 1
+
+        return {
+            'is_likely_sle_data': is_likely_sle_data,
+            'matched_groups': matched_groups,
+            'matched_group_count': matched_count,
+            'total_group_count': total_groups,
+            'warning': None if is_likely_sle_data else (
+                "This dataset doesn't contain any columns matching common SLE/autoimmune "
+                "fields (disease activity index like SLEDAI, ACR/EULAR criteria items, or "
+                "autoimmune lab markers like ANA/anti-dsDNA/C3/C4). It will still be "
+                "imported and processed as-is, but labeling and training results may not "
+                "be clinically meaningful if this isn't SLE/autoimmune clinical data."
+            )
+        }
+
     def _validate_row(self, row_data: Dict, schema: Dict) -> Optional[Dict[str, str]]:
         """
         Validate row data against schema

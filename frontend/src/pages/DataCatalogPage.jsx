@@ -62,7 +62,9 @@ export default function DataCatalogPage() {
   const [rowsPerPage, setRowsPerPage] = useState(25);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  
+  // Scope toggle: "My uploads" (default) vs "All uploads" (whole team/platform)
+  const [ownerOnly, setOwnerOnly] = useState(true);
+
   // Real datasets from backend
   const [datasets, setDatasets] = useState([]);
   
@@ -137,14 +139,14 @@ export default function DataCatalogPage() {
   // Load datasets from backend
   useEffect(() => {
     loadDatasets();
-  }, []);
+  }, [ownerOnly]);
 
   const loadDatasets = async () => {
     try {
       setLoading(true);
       setError(null);
       // Include both staging (just uploaded) and saved files
-      const response = await flexibleAPI.getRecentUploads(100, true, true);
+      const response = await flexibleAPI.getRecentUploads(100, true, true, ownerOnly);
       
       console.log('[Data Catalog] API Response:', response);
       console.log('[Data Catalog] Sample upload:', response.uploads?.[0]);
@@ -301,13 +303,33 @@ export default function DataCatalogPage() {
   
   return (
     <DashboardLayout>
-      <PageHeader title="Clinical Review" subtitle="Data Catalog" user={user} />
+      <PageHeader title="Data Catalog" subtitle="Your upload & data history" user={user} />
 
       <div className="flex-1 overflow-y-auto p-6" style={{ background: '#FAFBFC', zoom: 0.78 }}>
         
         {/* Search and Filters */}
         <div className="bg-white rounded-lg shadow-sm mb-4 p-4">
           <div className="flex items-center gap-3">
+            {/* My uploads / All uploads scope toggle */}
+            <div className="flex items-center rounded-lg border border-gray-300 overflow-hidden flex-shrink-0">
+              <button
+                onClick={() => setOwnerOnly(true)}
+                className={`px-3 py-2 text-sm font-medium transition-colors ${
+                  ownerOnly ? 'bg-purple-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                My uploads
+              </button>
+              <button
+                onClick={() => setOwnerOnly(false)}
+                className={`px-3 py-2 text-sm font-medium transition-colors border-l border-gray-300 ${
+                  !ownerOnly ? 'bg-purple-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'
+                }`}
+              >
+                All uploads
+              </button>
+            </div>
+
             {/* Search */}
             <div className="relative flex-1 max-w-md">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />

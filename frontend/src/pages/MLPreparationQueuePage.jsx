@@ -41,13 +41,15 @@ export default function MLPreparationQueuePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [viewMode, setViewMode] = useState('table');
+  // Landing scope: "My uploads" by default (not the whole team's uploads)
+  const [ownerOnly, setOwnerOnly] = useState(true);
   
   useEffect(() => {
     fetchDatasets();
     // Auto-refresh every 30s so status updates (ml_ready) are visible without manual reload
     const interval = setInterval(fetchDatasets, 30000);
     return () => clearInterval(interval);
-  }, []);
+  }, [ownerOnly]);
 
   // Scroll highlighted dataset into view when datasets load
   useEffect(() => {
@@ -59,7 +61,7 @@ export default function MLPreparationQueuePage() {
   const fetchDatasets = async () => {
     setLoading(true);
     try {
-      const response = await flexibleAPI.getRecentUploads(100, true, true);
+      const response = await flexibleAPI.getRecentUploads(100, true, true, ownerOnly);
       setDatasets(response.uploads || []);
     } catch (error) {
       console.error('Failed to fetch datasets:', error);
@@ -258,7 +260,23 @@ export default function MLPreparationQueuePage() {
                     <Grid3x3 size={16} />
                   </button>
                 </div>
-                
+
+                {/* My uploads / All uploads scope toggle (defaults to My uploads) */}
+                <div className="flex items-center rounded-lg border border-gray-300 overflow-hidden flex-shrink-0">
+                  <button
+                    onClick={() => setOwnerOnly(true)}
+                    className={`px-3 py-1.5 text-xs font-medium transition-colors ${ownerOnly ? 'bg-purple-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+                  >
+                    My uploads
+                  </button>
+                  <button
+                    onClick={() => setOwnerOnly(false)}
+                    className={`px-3 py-1.5 text-xs font-medium transition-colors border-l border-gray-300 ${!ownerOnly ? 'bg-purple-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+                  >
+                    All uploads
+                  </button>
+                </div>
+
                 {/* Search */}
                 <div className="relative flex-1 max-w-md">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={18} />
