@@ -17,9 +17,10 @@ export default function SettingsPage() {
     {
       value: 'dark',
       label: 'Dark Theme',
-      description: 'Low-glare interface with deeper panels for longer sessions.',
+      description: 'Low-glare interface with deeper panels. Still rolling out — some pages remain light for now.',
       icon: Moon,
-      accent: 'from-slate-800 to-purple-900 border-purple-500/30 text-purple-200'
+      accent: 'from-slate-800 to-purple-900 border-purple-500/30 text-purple-200',
+      beta: true
     }
   ];
 
@@ -36,7 +37,7 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      <main className="flex-1 overflow-y-auto p-6 bg-gradient-to-br from-[#f3f2f8] via-[#f8f7fc] to-[#eeeafb] dark:from-[#181622] dark:via-[#241f35] dark:to-[#1b1827] transition-colors">
+      <main className="flex-1 overflow-y-auto p-6 bg-[#FAFBFC] dark:bg-[#181622] transition-colors" style={{ zoom: 0.78 }}>
         <motion.div
           initial={{ opacity: 0, y: 18 }}
           animate={{ opacity: 1, y: 0 }}
@@ -76,7 +77,12 @@ export default function SettingsPage() {
                   </div>
                   <div className="flex items-center justify-between gap-4">
                     <div>
-                      <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{option.label}</h3>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-semibold text-gray-900 dark:text-white">{option.label}</h3>
+                        {option.beta && (
+                          <span className="text-[10px] font-bold uppercase tracking-wide px-1.5 py-0.5 rounded bg-amber-100 text-amber-700 border border-amber-200">Beta</span>
+                        )}
+                      </div>
                       <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">{option.description}</p>
                     </div>
                     <div className={`h-4 w-4 rounded-full border-4 ${isActive ? 'border-purple-500 bg-purple-500' : 'border-gray-300 dark:border-gray-600 bg-transparent'}`} />

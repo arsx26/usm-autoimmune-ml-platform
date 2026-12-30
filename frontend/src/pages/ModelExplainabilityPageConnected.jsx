@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo } from 'react';
 import {
-  Brain, Sparkles, Info, RefreshCw, AlertCircle,
-  Search, Trash2, Plus, Code2, ListChecks, Loader2
+  Brain, Sparkles, Info, AlertCircle,
+  Search, Trash2, Plus, Code2, ListChecks, Loader2,
+  TrendingUp, TrendingDown, Send, Copy, Check, Save
 } from 'lucide-react';
 import {
   BarChart, Bar, Cell, ComposedChart, XAxis, YAxis, CartesianGrid,
@@ -19,14 +20,61 @@ import {
 } from '../utils/shapCharts';
 
 const RESULT_TABS = [
-  { id: 'visual', label: 'Visual Insights' },
-  { id: 'ai', label: 'AI Clinical Explanation' },
+  { id: 'visual', label: 'Insights & Explanation' },
   { id: 'chat', label: 'Chat with Dr. Myra' },
 ];
 
 let scenarioCounter = 0;
 
 const prettify = (name) => name.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+
+// Minimal, safe Markdown renderer. The AI answer comes back as light Markdown —
+// but the model sometimes uses **bold** and sometimes <strong> HTML — so we
+// normalise both to Markdown, strip any other tags (no HTML injection), then
+// render headings, bold, bullet lists and paragraphs line-by-line.
+function MarkdownLite({ text }) {
+  if (!text) return null;
+  const normalized = String(text)
+    .replace(/<\/?(strong|b)>/gi, '**')
+    .replace(/<\/?(em|i)>/gi, '*')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .trim();
+
+  const renderInline = (s) =>
+    s.split(/(\*\*[^*]+\*\*)/g).map((p, i) =>
+      /^\*\*[^*]+\*\*$/.test(p)
+        ? <strong key={i} className="font-semibold text-gray-900">{p.slice(2, -2)}</strong>
+        : <span key={i}>{p}</span>
+    );
+
+  const lines = normalized.split('\n');
+  const out = [];
+  let para = [];
+  let bullets = [];
+  const flushPara = () => { if (para.length) { out.push(<p key={`p${out.length}`} className="text-sm text-gray-700 leading-relaxed">{renderInline(para.join(' '))}</p>); para = []; } };
+  const flushBullets = () => { if (bullets.length) { const b = bullets; out.push(<ul key={`u${out.length}`} className="list-disc ml-5 space-y-1 text-sm text-gray-700">{b.map((l, i) => <li key={i}>{renderInline(l)}</li>)}</ul>); bullets = []; } };
+
+  lines.forEach((raw) => {
+    const line = raw.trim();
+    if (!line) { flushPara(); flushBullets(); return; }
+    const mdHeading = line.match(/^#{1,6}\s+(.*)$/);
+    const boldHeading = line.match(/^\*\*(.+?)\*\*:?$/); // a line that's ONLY bold = a heading
+    const bullet = line.match(/^[-*•]\s+(.*)$/);
+    if (mdHeading || boldHeading) {
+      flushPara(); flushBullets();
+      out.push(<h4 key={`h${out.length}`} className="text-sm font-bold text-violet-800 mt-2">{(mdHeading ? mdHeading[1] : boldHeading[1])}</h4>);
+    } else if (bullet) {
+      flushPara();
+      bullets.push(bullet[1]);
+    } else {
+      flushBullets();
+      para.push(line);
+    }
+  });
+  flushPara(); flushBullets();
+  return <div className="space-y-2">{out}</div>;
+}
 
 export default function ModelExplainabilityPageConnected() {
   const [user, setUser] = useState(null);
@@ -46,6 +94,9 @@ export default function ModelExplainabilityPageConnected() {
   const [sampleTrueLabel, setSampleTrueLabel] = useState(null);
   const [chatMessages, setChatMessages] = useState([]);
   const [userMessage, setUserMessage] = useState('');
+  const [chatLoading, setChatLoading] = useState(false);
+  const [copiedExpl, setCopiedExpl] = useState(false);
+  const [savedFlash, setSavedFlash] = useState(false);
 
   const activeScenario = scenarios.find(s => s.id === activeScenarioId) || null;
   const shapResult = activeScenario?.shapResult || null;
@@ -209,12 +260,43 @@ export default function ModelExplainabilityPageConnected() {
     }
   };
 
-  const handleChatWithDrMyra = async () => {
-    if (!userMessage.trim()) return;
+  const handleCopyExplanation = async () => {
+    if (!activeScenario?.aiExplanation) return;
+    try { await navigator.clipboard.writeText(activeScenario.aiExplanation); } catch { /* clipboard blocked */ }
+    setCopiedExpl(true);
+    setTimeout(() => setCopiedExpl(false), 1600);
+  };
 
-    const newMessages = [...chatMessages, { role: 'user', content: userMessage }];
+  // Persist the explanation (+ the user's own note) so it can be referred back
+  // to later — stored locally, keyed to the model.
+  const handleSaveNote = () => {
+    if (!activeScenario) return;
+    const entry = {
+      model: activeScenario.modelType,
+      modelId: selectedModel,
+      predicted_class: shapResult?.predicted_class || null,
+      explanation: activeScenario.aiExplanation || '',
+      note: activeScenario.note || '',
+      savedAt: new Date().toISOString(),
+    };
+    try {
+      const key = 'myria_explain_notes';
+      const list = JSON.parse(localStorage.getItem(key) || '[]');
+      list.unshift(entry);
+      localStorage.setItem(key, JSON.stringify(list.slice(0, 100)));
+    } catch { /* storage unavailable */ }
+    setSavedFlash(true);
+    setTimeout(() => setSavedFlash(false), 1800);
+  };
+
+  const handleChatWithDrMyra = async () => {
+    if (!userMessage.trim() || chatLoading) return;
+
+    const sent = userMessage;
+    const newMessages = [...chatMessages, { role: 'user', content: sent }];
     setChatMessages(newMessages);
     setUserMessage('');
+    setChatLoading(true);
 
     try {
       const context = shapResult ? {
@@ -222,11 +304,13 @@ export default function ModelExplainabilityPageConnected() {
         shap: shapResult
       } : null;
 
-      const response = await explainabilityAPI.chatWithDrMyra(userMessage, context);
+      const response = await explainabilityAPI.chatWithDrMyra(sent, context);
       setChatMessages([...newMessages, { role: 'assistant', content: response.response }]);
     } catch (err) {
       console.error('Error chatting with Dr. Myra:', err);
       setChatMessages([...newMessages, { role: 'assistant', content: 'Sorry, I encountered an error. Please try again.' }]);
+    } finally {
+      setChatLoading(false);
     }
   };
 
@@ -241,13 +325,26 @@ export default function ModelExplainabilityPageConnected() {
   );
   const stripData = scenarios.length >= 3 ? buildStripData(scenarios, sharedFeatures) : [];
 
+  // Plain-language interpretation of the active prediction, built from the SHAP
+  // contributions — so the page leads with "what & why" before the charts.
+  const plainSummary = useMemo(() => {
+    const feats = shapResult?.top_features || [];
+    if (!feats.length) return null;
+    const totalAbs = feats.reduce((s, f) => s + Math.abs(f.shap_value), 0) || 1;
+    const withShare = feats.map(f => ({ ...f, share: Math.abs(f.shap_value) / totalAbs }));
+    const pos = withShare.filter(f => f.shap_value > 0).sort((a, b) => b.shap_value - a.shap_value);
+    const neg = withShare.filter(f => f.shap_value < 0).sort((a, b) => a.shap_value - b.shap_value);
+    const netPush = feats.reduce((s, f) => s + f.shap_value, 0);
+    return { pos, neg, netPush, withShare };
+  }, [shapResult]);
+
   return (
     <DashboardLayout>
-      <div className="flex-1 flex flex-col" style={{ background: '#FFFFFF' }}>
+      <div className="flex-1 flex flex-col" style={{ background: '#FAFBFC' }}>
       <PageHeader title="Model Explainability" subtitle="Patient-level predictions, visual insights, and AI-assisted interpretation" user={user} />
       <ModelingStepsNav />
 
-      <main className="flex-1 overflow-y-auto p-6" style={{ zoom: 0.9, background: '#FFFFFF' }}>
+      <main className="flex-1 overflow-y-auto p-6" style={{ zoom: 0.78, background: '#FAFBFC' }}>
         <div className="max-w-7xl mx-auto space-y-6">
 
           {error && (
@@ -446,14 +543,121 @@ export default function ModelExplainabilityPageConnected() {
                 {/* Visual Insights Tab */}
                 {tab === 'visual' && (
                   <div className="space-y-6">
-                    <div className="rounded-xl border border-violet-200 bg-gradient-to-br from-violet-50 to-purple-50 p-5">
-                      <h3 className="text-base font-bold text-gray-900">
-                        {activeScenario.label} — {shapResult.predicted_class || 'Prediction'}
-                      </h3>
-                      <p className="text-sm text-gray-600 mt-1">
-                        Base value: <span className="font-bold">{shapResult.base_value.toFixed(3)}</span>
-                        <span className="text-xs text-gray-400"> · via SHAP (SHapley Additive exPlanations)</span>
+                    {/* Plain-language headline: what & why, before the charts */}
+                    <div className="rounded-2xl border border-violet-200 bg-gradient-to-br from-violet-50 to-purple-50 p-5">
+                      <div className="flex items-start justify-between gap-4 flex-wrap">
+                        <div>
+                          <div className="text-[11px] font-semibold uppercase tracking-wide text-violet-500">{activeScenario.label} · What the model predicted</div>
+                          <div className="text-2xl font-extrabold text-gray-900 mt-1">{shapResult.predicted_class || 'Prediction'}</div>
+                        </div>
+                        {plainSummary && (
+                          <div className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-sm font-semibold ${plainSummary.netPush >= 0 ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-emerald-50 border-emerald-200 text-emerald-700'}`}>
+                            {plainSummary.netPush >= 0 ? <TrendingUp className="w-4 h-4" /> : <TrendingDown className="w-4 h-4" />}
+                            {plainSummary.netPush >= 0 ? 'Evidence leans toward this outcome' : 'Evidence leans the other way'}
+                          </div>
+                        )}
+                      </div>
+                      {plainSummary && (
+                        <p className="text-sm text-gray-700 mt-3 leading-relaxed">
+                          For this patient, the strongest reasons the model landed on <strong>{shapResult.predicted_class}</strong> were{' '}
+                          {plainSummary.pos.length > 0
+                            ? plainSummary.pos.slice(0, 3).map((f, i) => (<span key={f.feature}>{i > 0 ? ', ' : ''}<strong className="text-rose-700">{prettify(f.feature)}</strong></span>))
+                            : <span>no single strong driver</span>}.
+                          {plainSummary.neg.length > 0 && <> The main measurement pushing <em>against</em> it was <strong className="text-emerald-700">{prettify(plainSummary.neg[0].feature)}</strong>.</>}
+                        </p>
+                      )}
+                      <p className="text-[11px] text-gray-400 mt-2">
+                        Starts from the average patient (baseline {shapResult.base_value.toFixed(3)}), then SHAP splits the rest of the prediction into one contribution per measurement — shown below.
                       </p>
+                    </div>
+
+                    {/* Top drivers at a glance — two plain columns */}
+                    {plainSummary && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="rounded-xl border border-rose-100 bg-rose-50/40 p-4">
+                          <div className="flex items-center gap-1.5 text-sm font-bold text-rose-700 mb-2"><TrendingUp className="w-4 h-4" /> Pushed toward {shapResult.predicted_class}</div>
+                          {plainSummary.pos.length > 0 ? (
+                            <ul className="space-y-1.5">
+                              {plainSummary.pos.slice(0, 4).map(f => (
+                                <li key={f.feature} className="flex items-center justify-between gap-2 text-sm">
+                                  <span className="text-gray-700 truncate" title={f.feature}>{prettify(f.feature)}</span>
+                                  <span className="text-[11px] font-semibold text-rose-600 flex-shrink-0">{Math.round(f.share * 100)}% of impact</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : <p className="text-xs text-gray-400">None</p>}
+                        </div>
+                        <div className="rounded-xl border border-emerald-100 bg-emerald-50/40 p-4">
+                          <div className="flex items-center gap-1.5 text-sm font-bold text-emerald-700 mb-2"><TrendingDown className="w-4 h-4" /> Pushed away from it</div>
+                          {plainSummary.neg.length > 0 ? (
+                            <ul className="space-y-1.5">
+                              {plainSummary.neg.slice(0, 4).map(f => (
+                                <li key={f.feature} className="flex items-center justify-between gap-2 text-sm">
+                                  <span className="text-gray-700 truncate" title={f.feature}>{prettify(f.feature)}</span>
+                                  <span className="text-[11px] font-semibold text-emerald-600 flex-shrink-0">{Math.round(f.share * 100)}% of impact</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : <p className="text-xs text-gray-400">None</p>}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* AI Clinical Explanation — the plain-language narrative, now
+                        inline with the visuals rather than a separate tab */}
+                    <div className="rounded-2xl border border-violet-100 overflow-hidden">
+                      <div className="bg-gradient-to-r from-violet-600 to-purple-600 px-5 py-3 flex items-center gap-2">
+                        <Sparkles className="w-5 h-5 text-white" />
+                        <h3 className="text-base font-bold text-white">AI Clinical Explanation</h3>
+                        <span className="ml-auto text-[11px] text-violet-100">by Dr. Myra</span>
+                      </div>
+                      <div className="p-5 bg-white">
+                        {activeScenario.aiExplanation ? (
+                          <>
+                            <MarkdownLite text={activeScenario.aiExplanation} />
+                            <div className="mt-4">
+                              <label className="text-xs font-semibold text-gray-600">Your note (optional)</label>
+                              <textarea
+                                value={activeScenario.note || ''}
+                                onChange={(e) => updateScenario(activeScenario.id, { note: e.target.value })}
+                                placeholder="Add your own interpretation or follow-up to save with this explanation…"
+                                className="w-full mt-1 rounded-lg border border-gray-300 px-3 py-2 text-sm h-20 focus:outline-none focus:ring-2 focus:ring-violet-400"
+                              />
+                            </div>
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <button
+                                onClick={handleSaveNote}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700"
+                              >
+                                {savedFlash ? <Check className="w-4 h-4" /> : <Save className="w-4 h-4" />}
+                                {savedFlash ? 'Saved' : 'Save note'}
+                              </button>
+                              <button
+                                onClick={handleCopyExplanation}
+                                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-300 text-gray-700 text-sm font-semibold hover:bg-gray-50"
+                              >
+                                {copiedExpl ? <Check className="w-4 h-4 text-emerald-600" /> : <Copy className="w-4 h-4" />}
+                                {copiedExpl ? 'Copied' : 'Copy'}
+                              </button>
+                              <span className="text-[11px] text-gray-400 ml-1">A supporting summary from the SHAP contributions — not a clinical decision.</span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="py-2">
+                            <div className="flex items-center gap-2 text-violet-700 text-sm font-medium mb-4">
+                              <Loader2 className="w-4 h-4 animate-spin" />
+                              Dr. Myra is writing the clinical summary…
+                            </div>
+                            <div className="space-y-2.5 animate-pulse">
+                              <div className="h-3 bg-gray-100 rounded w-11/12" />
+                              <div className="h-3 bg-gray-100 rounded w-full" />
+                              <div className="h-3 bg-gray-100 rounded w-10/12" />
+                              <div className="h-3 bg-gray-100 rounded w-9/12" />
+                            </div>
+                            <p className="text-[11px] text-gray-400 mt-4">The charts below already show the full breakdown while this writes.</p>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {/* Waterfall */}
@@ -515,31 +719,38 @@ export default function ModelExplainabilityPageConnected() {
                       <h3 className="text-sm font-bold text-gray-900 mb-3">All Features (Ranked by Importance)</h3>
                       <div className="max-h-96 overflow-y-auto">
                         <table className="w-full text-sm">
-                          <thead className="bg-gray-800 text-white sticky top-0">
+                          <thead className="bg-violet-700 text-white sticky top-0">
                             <tr>
-                              <th className="px-4 py-2 text-left">#</th>
-                              <th className="px-4 py-2 text-left">Feature</th>
-                              <th className="px-4 py-2 text-left">Value</th>
-                              <th className="px-4 py-2 text-left">SHAP Value</th>
-                              <th className="px-4 py-2 text-left">Impact</th>
+                              <th className="px-4 py-2 text-left font-semibold">#</th>
+                              <th className="px-4 py-2 text-left font-semibold">Feature</th>
+                              <th className="px-4 py-2 text-left font-semibold">Patient value</th>
+                              <th className="px-4 py-2 text-left font-semibold">Relative impact</th>
+                              <th className="px-4 py-2 text-left font-semibold">Direction</th>
                             </tr>
                           </thead>
                           <tbody className="bg-white">
-                            {shapResult.top_features.map((feat, idx) => (
+                            {shapResult.top_features.map((feat, idx) => {
+                              const share = plainSummary?.withShare?.[idx]?.share ?? 0;
+                              return (
                               <tr key={idx} className="border-t hover:bg-violet-50/30">
-                                <td className="px-4 py-2">{idx + 1}</td>
+                                <td className="px-4 py-2 text-gray-400">{idx + 1}</td>
                                 <td className="px-4 py-2 font-medium">{prettify(feat.feature)}</td>
-                                <td className="px-4 py-2 font-mono">{feat.feature_value.toFixed(3)}</td>
-                                <td className={`px-4 py-2 font-bold ${feat.shap_value > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                                  {feat.shap_value > 0 ? '+' : ''}{feat.shap_value.toFixed(3)}
+                                <td className="px-4 py-2 font-mono text-gray-600">{feat.feature_value.toFixed(3)}</td>
+                                <td className="px-4 py-2">
+                                  <div className="flex items-center gap-2">
+                                    <div className="flex-1 h-2 rounded-full bg-gray-100 overflow-hidden min-w-[60px]">
+                                      <div className="h-full rounded-full" style={{ width: `${Math.round(share * 100)}%`, background: feat.shap_value > 0 ? SHAP_POSITIVE_COLOR : SHAP_NEGATIVE_COLOR }} />
+                                    </div>
+                                    <span className="text-xs font-semibold text-gray-600 w-9 text-right">{Math.round(share * 100)}%</span>
+                                  </div>
                                 </td>
                                 <td className="px-4 py-2">
                                   <span className={`text-xs px-2 py-1 rounded ${feat.contribution === 'positive' ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}`}>
-                                    {feat.contribution === 'positive' ? '↑ Increases' : '↓ Decreases'}
+                                    {feat.contribution === 'positive' ? '↑ Toward' : '↓ Away'}
                                   </span>
                                 </td>
                               </tr>
-                            ))}
+                            );})}
                           </tbody>
                         </table>
                       </div>
@@ -621,43 +832,6 @@ export default function ModelExplainabilityPageConnected() {
                   </div>
                 )}
 
-                {/* AI Explanation Tab */}
-                {tab === 'ai' && (
-                  <div className="space-y-5">
-                    <div className="rounded-xl border border-violet-100 overflow-hidden">
-                      <div className="bg-gradient-to-r from-violet-600 to-purple-600 px-5 py-3 flex items-center gap-2">
-                        <Sparkles className="w-5 h-5 text-white" />
-                        <h3 className="text-base font-bold text-white">AI Clinical Explanation</h3>
-                      </div>
-                      <div className="p-5 bg-white">
-                        {activeScenario.aiExplanation ? (
-                          <>
-                            <div className="prose prose-sm max-w-none text-gray-700 whitespace-pre-line">
-                              {activeScenario.aiExplanation}
-                            </div>
-                            <div className="mt-5 pt-4 border-t border-gray-200 text-xs text-gray-500">
-                              Generated from this patient's prediction and SHAP feature contributions — a supporting summary, not a clinical decision.
-                            </div>
-                            <div className="mt-4 flex gap-2">
-                              <button
-                                onClick={() => generateAIExplanation(activeScenario.id, shapResult)}
-                                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-300 text-sm font-semibold hover:bg-gray-50"
-                              >
-                                <RefreshCw className="w-4 h-4" />
-                                Regenerate
-                              </button>
-                            </div>
-                          </>
-                        ) : (
-                          <div className="text-center py-8 text-gray-500">
-                            <p>Generating AI explanation...</p>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                )}
-
                 {/* Dr. Myra Chat Tab */}
                 {tab === 'chat' && (
                   <div className="space-y-4">
@@ -674,17 +848,31 @@ export default function ModelExplainabilityPageConnected() {
                             <p className="text-sm">Ask me anything about this explanation or SLE in general!</p>
                           </div>
                         ) : (
-                          chatMessages.map((msg, idx) => (
-                            <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                              <div className={`max-w-[80%] rounded-lg px-4 py-2 ${
-                                msg.role === 'user'
-                                  ? 'bg-violet-600 text-white'
-                                  : 'bg-gray-100 text-gray-900'
-                              }`}>
-                                <p className="text-sm whitespace-pre-line">{msg.content}</p>
+                          <>
+                            {chatMessages.map((msg, idx) => (
+                              <div key={idx} className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                                <div className={`max-w-[80%] rounded-2xl px-4 py-2 ${
+                                  msg.role === 'user'
+                                    ? 'bg-violet-600 text-white rounded-br-sm'
+                                    : 'bg-gray-100 text-gray-900 rounded-bl-sm'
+                                }`}>
+                                  <p className="text-sm whitespace-pre-line">{msg.content}</p>
+                                </div>
                               </div>
-                            </div>
-                          ))
+                            ))}
+                            {chatLoading && (
+                              <div className="flex justify-start">
+                                <div className="bg-gray-100 text-gray-500 rounded-2xl rounded-bl-sm px-4 py-2.5 flex items-center gap-2">
+                                  <span className="flex gap-1">
+                                    <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                                    <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                                    <span className="w-1.5 h-1.5 bg-violet-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                                  </span>
+                                  <span className="text-xs">Dr. Myra is typing…</span>
+                                </div>
+                              </div>
+                            )}
+                          </>
                         )}
                       </div>
 
@@ -694,13 +882,16 @@ export default function ModelExplainabilityPageConnected() {
                           value={userMessage}
                           onChange={(e) => setUserMessage(e.target.value)}
                           onKeyPress={(e) => e.key === 'Enter' && handleChatWithDrMyra()}
-                          placeholder="Ask Dr. Myra about the explanation..."
-                          className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500"
+                          disabled={chatLoading}
+                          placeholder={chatLoading ? 'Waiting for Dr. Myra…' : 'Ask Dr. Myra about the explanation...'}
+                          className="flex-1 rounded-lg border border-gray-300 px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500 disabled:bg-gray-50 disabled:text-gray-400"
                         />
                         <button
                           onClick={handleChatWithDrMyra}
-                          className="px-6 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700"
+                          disabled={chatLoading || !userMessage.trim()}
+                          className="px-5 py-2 rounded-lg bg-violet-600 text-white text-sm font-semibold hover:bg-violet-700 flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
                         >
+                          {chatLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
                           Send
                         </button>
                       </div>

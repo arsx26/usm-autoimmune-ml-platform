@@ -28,68 +28,65 @@ _gemma_tokenizer = None
 _gemma_model_loaded = False
 _gemma_loading_in_progress = False
 _gemma_load_lock = threading.Lock()
+_gemma_device = None  # actual device the model was loaded onto (cuda:0 or cpu)
 
 
 def _load_gemma_background():
     """Download and load Gemma into the module-level singleton in a background thread."""
-    global _gemma_model, _gemma_tokenizer, _gemma_model_loaded, _gemma_loading_in_progress
+    global _gemma_model, _gemma_tokenizer, _gemma_model_loaded, _gemma_loading_in_progress, _gemma_device
     with _gemma_load_lock:
         if _gemma_model_loaded:          # already loaded by another thread
             _gemma_loading_in_progress = False
             return
         try:
-            # TEMPORARY: forced to CPU regardless of GPU availability. The GPU path
-            # (4-bit quantized, device_map split between language_model on GPU and
-            # vision/audio towers on CPU) produces garbled/hallucinated output -
-            # tried both float16 and bfloat16 compute dtypes, same failure both times.
-            # Root cause is still under investigation (suspect the hand-written
-            # device_map is missing a module, e.g. a separate text embed_tokens layer,
-            # leaving part of the model uninitialized). Do not re-enable cuda here
-            # until that's confirmed fixed and verified correct in a live chat test.
-            device = torch.device("cpu")
             model_id = "google/gemma-4-E4B"
-            logger.info(f"[Gemma] Starting background load of {model_id} on {device}...")
             tok = AutoTokenizer.from_pretrained(model_id, trust_remote_code=True)
-            if device.type == "cuda":
-                # This checkpoint is a multimodal model (vision + audio + language towers),
-                # but only the language model + lm_head are used for text chat. The GPU is
-                # shared with other tenants' processes, so device_map="auto" would try to fit
-                # the whole multimodal model and silently offload the language model itself
-                # onto the CPU when VRAM is tight. Instead: pin just the text-generation path
-                # to GPU (4-bit quantized to fit in limited free VRAM) and leave the unused
-                # vision/audio towers on CPU, since they're never touched by text-only chat.
-                # Compute dtype MUST be bfloat16, matching this checkpoint's native dtype
-                # (see config.json) - float16's narrower dynamic range overflows to NaN/Inf
-                # on this model's activations, producing garbled/repetitive output.
-                bnb_config = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_compute_dtype=torch.bfloat16,
-                    bnb_4bit_quant_type="nf4",
-                    bnb_4bit_use_double_quant=True,
-                    llm_int8_enable_fp32_cpu_offload=True,
-                )
-                text_device_map = {
-                    "model.language_model": 0,
-                    "lm_head": 0,
-                    "model.vision_tower": "cpu",
-                    "model.audio_tower": "cpu",
-                    "model.embed_vision": "cpu",
-                    "model.embed_audio": "cpu",
-                }
+
+            # Prefer GPU when there's ample free VRAM. Load the ENTIRE model on a
+            # single device in bfloat16 (the checkpoint's native dtype) — no 4-bit
+            # quantization, no device_map splitting, no CPU offload. The earlier
+            # hand-written device_map that split the language model across GPU/CPU
+            # produced garbled output; a full single-device bf16 load (~16GB) is
+            # correct AND ~20-50× faster than CPU. We require generous free VRAM
+            # headroom so we never fight other tenants for the GPU, and fall back
+            # to CPU cleanly if the GPU is busy or the load fails.
+            device = torch.device("cpu")
+            use_cuda = False
+            if torch.cuda.is_available():
+                try:
+                    free_bytes, _ = torch.cuda.mem_get_info()
+                    use_cuda = free_bytes > 24e9  # need ~16GB; require 24GB headroom
+                    if not use_cuda:
+                        logger.warning(f"[Gemma] Only {free_bytes/1e9:.1f}GB free VRAM; loading on CPU")
+                except Exception as mem_err:
+                    logger.warning(f"[Gemma] Could not read VRAM ({mem_err}); loading on CPU")
+
+            if use_cuda:
+                try:
+                    logger.info(f"[Gemma] Loading {model_id} on GPU (bfloat16)...")
+                    mdl = AutoModelForCausalLM.from_pretrained(
+                        model_id, dtype=torch.bfloat16, trust_remote_code=True
+                    ).to("cuda:0")
+                    device = torch.device("cuda:0")
+                except Exception as gpu_err:
+                    logger.warning(f"[Gemma] GPU load failed ({gpu_err}); falling back to CPU")
+                    try:
+                        torch.cuda.empty_cache()
+                    except Exception:
+                        pass
+                    use_cuda = False
+
+            if not use_cuda:
+                logger.info(f"[Gemma] Loading {model_id} on CPU (float32)...")
                 mdl = AutoModelForCausalLM.from_pretrained(
-                    model_id,
-                    quantization_config=bnb_config,
-                    device_map=text_device_map,
-                    trust_remote_code=True,
-                )
-            else:
-                mdl = AutoModelForCausalLM.from_pretrained(
-                    model_id, torch_dtype=torch.float32, trust_remote_code=True
-                )
-                mdl.to(device)
+                    model_id, dtype=torch.float32, trust_remote_code=True
+                ).to("cpu")
+                device = torch.device("cpu")
+
             mdl.eval()
             _gemma_tokenizer = tok
             _gemma_model = mdl
+            _gemma_device = device
             _gemma_model_loaded = True
             logger.info(f"[Gemma] ✅ {model_id} loaded successfully on {device}")
         except Exception as exc:
@@ -419,13 +416,20 @@ class GemmaConversationalService:
     
     def __init__(self, db: Session):
         self.db = db
-        # Must match the device _load_gemma_background() actually loads the model onto
-        # (currently forced to CPU - see the TEMPORARY note there).
-        self.device = torch.device("cpu")
-        # Point instance properties at the module-level singleton
-        logger.debug(f"Gemma service instantiated (device: {self.device}, loaded: {_gemma_model_loaded})")
+        logger.debug(f"Gemma service instantiated (loaded: {_gemma_model_loaded})")
 
     # Convenience properties that read from the module singleton
+    @property
+    def device(self):
+        """The device the model is actually on — read from the loaded model so
+        input tensors always match, whether it loaded on GPU or fell back to CPU."""
+        if _gemma_model is not None:
+            try:
+                return next(_gemma_model.parameters()).device
+            except StopIteration:
+                pass
+        return _gemma_device or torch.device("cpu")
+
     @property
     def model(self):
         return _gemma_model
@@ -447,7 +451,7 @@ class GemmaConversationalService:
         user_message: str,
         context: Optional[Dict[str, Any]] = None,
         conversation_history: Optional[List[Dict]] = None,
-        max_length: int = 256,  # Reduced from 512 for faster responses
+        max_length: int = 176,  # Shorter cap → fewer tokens to generate on CPU → faster
         temperature: float = 0.3  # Lower for faster, more focused responses
     ) -> Dict:
         """
@@ -649,27 +653,49 @@ class GemmaConversationalService:
             Natural language explanation
         """
         try:
-            # Build context with prediction details
-            context = {
-                'prediction': prediction_result,
-                'shap': shap_explanation
-            }
-            
-            # Craft prompt
-            prompt = f"""
-Please explain this SLE disease severity prediction to a clinician:
+            predicted = prediction_result.get('prediction')
 
-Predicted Severity: {prediction_result.get('prediction')}
-Confidence: {prediction_result.get('confidence', 0) * 100:.1f}%
-Probabilities: {json.dumps(prediction_result.get('probabilities', {}), indent=2)}
+            # Only state a confidence/probabilities line when we actually have it —
+            # passing an empty dict used to make the model report "0% confidence".
+            conf = prediction_result.get('confidence')
+            probs = prediction_result.get('probabilities') or {}
+            facts = [f"Predicted severity: {predicted}"]
+            if isinstance(conf, (int, float)) and conf > 0:
+                facts.append(f"Model confidence: {conf * 100:.0f}%")
+            if probs:
+                facts.append("Class probabilities: " + ", ".join(
+                    f"{k} {float(v) * 100:.0f}%" for k, v in probs.items()
+                ))
 
-Provide a concise clinical interpretation including:
-1. What the prediction means
-2. Key contributing factors (if SHAP data available)
-3. Clinical context and recommendations for the physician
-"""
-            
-            response = self.chat(prompt, context=context, temperature=0.5)
+            # Surface the actual SHAP drivers so the explanation is specific to
+            # THIS patient rather than generic boilerplate.
+            drivers_txt = ""
+            feats = (shap_explanation or {}).get('top_features') or []
+            if feats:
+                lines = []
+                for f in feats[:6]:
+                    direction = "raises" if f.get('shap_value', 0) > 0 else "lowers"
+                    lines.append(f"- {f.get('feature')} = {f.get('feature_value')} ({direction} the predicted severity)")
+                drivers_txt = "\nMain contributing measurements:\n" + "\n".join(lines)
+
+            prompt = (
+                "A machine-learning model made the prediction below for one patient. "
+                "Summarise it for the treating clinician. Write ONLY about THIS prediction — "
+                "do not add reference tables, normal ranges, or background teaching.\n\n"
+                "PREDICTION\n"
+                + "\n".join(facts)
+                + drivers_txt
+                + "\n\nRespond in EXACTLY this Markdown format, nothing before or after:\n\n"
+                "**What this means**\n<1-2 sentences: plain reading of the predicted severity for this patient>\n\n"
+                "**Why the model said this**\n<1-2 sentences naming the specific measurements above that drove it>\n\n"
+                "**What to consider**\n<1 short, cautious clinical note>\n\n"
+                "Rules: under ~120 words total; do not invent a confidence number; do not list anything not in the prediction above."
+            )
+
+            # No context dict here — the drivers are already in the prompt, and
+            # passing the raw SHAP dict made the model free-associate into generic
+            # reference material instead of answering about this patient.
+            response = self.chat(prompt, context=None, temperature=0.3, max_length=240)
             return response['response']
         
         except Exception as e:

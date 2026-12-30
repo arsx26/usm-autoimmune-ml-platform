@@ -113,7 +113,13 @@ export default function CommentThread({ artifactType, artifactId, label }) {
 
   if (!artifactId) return null;
 
+  const isClinician = currentUser?.role === 'clinician';
   const openCount = comments.filter((c) => c.status === 'open').length;
+
+  // On the technical/researcher side this panel is an INBOX for clinician concerns —
+  // it resolves them, it doesn't raise them. So don't show an empty "flag a concern"
+  // box to the team; it only appears once a reviewing clinician has actually commented.
+  if (!loading && currentUser && !isClinician && comments.length === 0) return null;
 
   return (
     <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
@@ -136,7 +142,9 @@ export default function CommentThread({ artifactType, artifactId, label }) {
           <div className="text-sm text-gray-400">Loading comments…</div>
         ) : comments.length === 0 ? (
           <div className="text-sm text-gray-400">
-            No comments yet. Doctors can flag clinical concerns here — the technical team will see and resolve them.
+            {isClinician
+              ? 'No comments yet. Flag a clinical concern about this and the technical team will see and resolve it.'
+              : 'No clinical comments yet. Concerns a reviewing clinician raises will appear here for your team to resolve.'}
           </div>
         ) : (
           comments.map((c) => (

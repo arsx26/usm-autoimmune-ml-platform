@@ -10,7 +10,9 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
-import { mlAPI } from '../services/api';
+import ModelingStepsNav from '../components/ModelingStepsNav';
+import PageHeader from '../components/PageHeader';
+import { mlAPI, authAPI } from '../services/api';
 
 function timeAgo(isoString) {
   if (!isoString) return 'Unknown';
@@ -27,9 +29,12 @@ function timeAgo(isoString) {
 export default function FeatureImportancePage() {
   // Experiments = the current user's own completed training jobs (own-data
   // scoping is already enforced server-side by /ml/training-history).
+  const [user, setUser] = useState(null);
   const [experiments, setExperiments] = useState([]);
   const [experimentsLoading, setExperimentsLoading] = useState(true);
   const [experimentsError, setExperimentsError] = useState(null);
+
+  useEffect(() => { authAPI.getCurrentUser().then(setUser).catch(() => {}); }, []);
 
   const [selectedJobId, setSelectedJobId] = useState(null);
   const [importance, setImportance] = useState(null); // API response for selected job
@@ -107,25 +112,19 @@ export default function FeatureImportancePage() {
 
   return (
     <DashboardLayout>
-      <div className="min-h-screen flex flex-col" style={{ background: 'linear-gradient(135deg, #EBEBEE 0%, #E8E5F5 50%, #F0EDF8 100%)' }}>
+      <PageHeader title="Feature Importance" subtitle="Feature Importance" user={user} />
+      <ModelingStepsNav />
+      <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.78 }}>
         {/* Header */}
-        <div className="bg-white/60 backdrop-blur-sm border-b border-white/40">
+        <div className="border-b border-gray-200">
           <div className="px-6 py-5">
             <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-purple-primary to-purple-primary/80 flex items-center justify-center">
-                  <BarChart3 className="w-5 h-5 text-white" />
-                </div>
-                <div>
-                  <h1 className="font-syne text-2xl font-bold text-black-text">Feature Importance</h1>
-                  <p className="text-xs text-gray-muted">Browse real feature importance from your own completed training runs</p>
-                </div>
-              </div>
+              <p className="text-sm text-gray-muted">Browse real feature importance from your own completed training runs</p>
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => selectedJobId && loadImportance(selectedJobId)}
                   disabled={!selectedJobId || importanceLoading}
-                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-white/40 bg-white/80 hover:bg-white text-gray-muted hover:text-black-text text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-muted hover:text-black-text text-sm transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <RefreshCw className={`w-4 h-4 ${importanceLoading ? 'animate-spin' : ''}`} />
                   Recalculate
@@ -204,7 +203,7 @@ export default function FeatureImportancePage() {
             </div>
 
             {/* Feature Importance List */}
-            <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
+            <div className="bg-white border border-gray-200 shadow-sm rounded-2xl overflow-hidden">
               <div className="px-5 py-4 border-b border-white/40 bg-white/60">
                 <div className="flex items-center justify-between">
                   <h3 className="font-syne text-base font-bold text-black-text">

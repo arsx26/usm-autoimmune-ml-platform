@@ -1669,6 +1669,68 @@ async def train_full_pipeline(
     )
 
 
+@router.post("/train/jobs/cancel-stuck")
+async def cancel_stuck_jobs(
+    older_than_minutes: int = 30,
+    current_user: User = Depends(require_researcher_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Mark stuck jobs (RUNNING/PENDING past a threshold — typically orphaned by a
+    backend restart that lost the in-memory tracker) as FAILED. Admins affect all
+    users' jobs; researchers only their own."""
+    from datetime import datetime, timedelta
+    cutoff = datetime.utcnow() - timedelta(minutes=older_than_minutes)
+    q = db.query(TrainingJob).filter(
+        TrainingJob.status.in_([JobStatus.RUNNING, JobStatus.PENDING]),
+        TrainingJob.created_at < cutoff,
+    )
+    if str(getattr(current_user, 'role', '')) != 'admin':
+        q = q.filter(TrainingJob.user_id == current_user.id)
+    jobs = q.all()
+    for j in jobs:
+        j.status = JobStatus.FAILED
+        j.error = ((j.error or '') + ' | Auto-cancelled: stuck/orphaned job.').strip(' |')
+        training_jobs.pop(j.job_id, None)
+    db.commit()
+    logger.info(f"cancel-stuck by user {current_user.id}: {len(jobs)} job(s) marked failed")
+    return {"cancelled": len(jobs)}
+
+
+@router.post("/train/jobs/clear-failed")
+async def clear_failed_jobs(
+    current_user: User = Depends(require_researcher_or_admin),
+    db: Session = Depends(get_db),
+):
+    """Delete FAILED jobs to clear clutter. FK-safe: nulls out any references from
+    other jobs (forked_from) and pipeline runs before deleting. Admins clear all
+    users' failed jobs; researchers only their own."""
+    q = db.query(TrainingJob).filter(TrainingJob.status == JobStatus.FAILED)
+    if str(getattr(current_user, 'role', '')) != 'admin':
+        q = q.filter(TrainingJob.user_id == current_user.id)
+    jobs = q.all()
+    deleted = 0
+    for j in jobs:
+        try:
+            db.query(TrainingJob).filter(TrainingJob.forked_from_job_id == j.job_id).update(
+                {TrainingJob.forked_from_job_id: None}, synchronize_session=False)
+            try:
+                from app.models.pipeline_run import PipelineRun
+                db.query(PipelineRun).filter(PipelineRun.training_job_id == j.job_id).update(
+                    {PipelineRun.training_job_id: None}, synchronize_session=False)
+                db.query(PipelineRun).filter(PipelineRun.feature_selection_job_id == j.job_id).update(
+                    {PipelineRun.feature_selection_job_id: None}, synchronize_session=False)
+            except Exception:
+                pass
+            training_jobs.pop(j.job_id, None)
+            db.delete(j)
+            deleted += 1
+        except Exception as e:
+            logger.warning(f"Could not delete failed job {j.job_id}: {e}")
+    db.commit()
+    logger.info(f"clear-failed by user {current_user.id}: {deleted} job(s) deleted")
+    return {"deleted": deleted}
+
+
 @router.get("/train/status/{job_id}", response_model=TrainingJobStatus)
 async def get_training_status(
     job_id: str,

@@ -47,10 +47,12 @@ import {
   ArrowDownUp
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import PageHeader from '../components/PageHeader';
 import { authAPI } from '../services/api';
 
 export default function DataPipelinePage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const fileInputRef = useRef(null);
@@ -549,12 +551,7 @@ const [sessionId, setSessionId] = useState(null);
       
       // Show success message
       const stats = result.statistics;
-      alert(`âœ… Dataset saved successfully!\n\n` +
-        `Batch ID: ${result.batch_id}\n` +
-        `Records saved: ${stats.imported || stats.total_rows}\n` +
-        `Duplicates skipped: ${stats.duplicates_skipped || 0}\n` +
-        `Errors: ${stats.errors || 0}`
-      );
+      showToast('success', `Dataset saved — ${stats.imported || stats.total_rows} records (${stats.duplicates_skipped || 0} duplicates skipped).`);
       
       navigate('/dashboard');
     } catch (err) {
@@ -583,12 +580,7 @@ const [sessionId, setSessionId] = useState(null);
       const stats = result.statistics;
       
       // Step 2: Show success message (briefly)
-      alert(`âœ… Dataset Saved Successfully!\n\n` +
-        `Batch ID: ${batchId}\n` +
-        `Records saved: ${stats.imported || stats.total_rows}\n` +
-        `Duplicates skipped: ${stats.duplicates_skipped || 0}\n\n` +
-        `Opening ML Preparation...`
-      );
+      showToast('success', `Dataset saved — ${stats.imported || stats.total_rows} records. Opening ML Preparation…`);
       
       // Step 3: Navigate to ML Prep with saved batch ID
       navigate('/ml-preparation', { 
@@ -649,6 +641,7 @@ const [sessionId, setSessionId] = useState(null);
   
   return (
     <DashboardLayout>
+      <Toast toast={toast} onDismiss={dismissToast} />
       <PageHeader title="Data Preparation" user={user} />
       <style>{`
         @keyframes gradient {
@@ -662,11 +655,11 @@ const [sessionId, setSessionId] = useState(null);
       `}</style>
       
       {/* ═══ CONTENT ═══ */}
-      <main className="flex-1 overflow-y-auto transition-colors relative" style={{ background: '#FAFBFC', zoom: 0.78 }}>
+      <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden transition-colors relative" style={{ background: '#FAFBFC', zoom: 0.78 }}>
 
         {/* Error Message */}
         {error && (
-          <div className={`${stage === 'upload' ? 'px-8' : 'max-w-7xl mx-auto'} mb-6 bg-red-50 border border-red-200 rounded-lg p-4 flex items-start gap-3`}>
+          <div className={`px-8 mb-6 bg-red-50 border border-red-200 rounded-lg p-4 flex items-start gap-3`}>
             <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
             <div>
               <h3 className="font-semibold text-red-900">Error</h3>
@@ -679,7 +672,7 @@ const [sessionId, setSessionId] = useState(null);
         )}
 
         {/* Stage Indicator */}
-        <div className={stage === 'upload' ? 'px-8 py-6' : 'max-w-7xl mx-auto mb-8 mt-6'}>
+        <div className="px-8 py-6">
           {/* Boxed stepper — kept consistent across all 4 stages */}
           <div
             className="bg-white rounded-2xl p-6 border border-gray-200 shadow-sm"
@@ -728,7 +721,7 @@ const [sessionId, setSessionId] = useState(null);
         </div>
 
         {/* Main Content */}
-        <div className={stage === 'upload' ? 'px-8 pb-8' : 'max-w-7xl mx-auto'}>
+        <div className="px-8 pb-8">
           {stage === 'upload' && (
             <div className="relative p-[2px] rounded-xl group">
               {/* Magenta + Black + Purple glow (subtle) */}
@@ -794,8 +787,8 @@ const [sessionId, setSessionId] = useState(null);
               <div className="px-6 py-5 border-b border-gray-200 bg-gray-50">
                 <div className="flex items-center justify-between mb-4">
                   <div>
-                    <h3 className="text-lg font-semibold text-gray-900">Recent Uploads</h3>
-                    <p className="text-xs text-gray-500 mt-1">Files uploaded by team members</p>
+                    <h3 className="font-syne text-[18px] font-bold text-gray-900">Recent Uploads</h3>
+                    <p className="text-[13px] text-gray-500 mt-1">Files uploaded by team members</p>
                   </div>
                   <button
                     onClick={fetchRecentUploads}
@@ -848,14 +841,14 @@ const [sessionId, setSessionId] = useState(null);
               </div>
               <div className="overflow-x-auto" style={{ maxHeight: '420px' }}>
                 <table className="w-full">
-                  <thead className="bg-gray-100 border-b border-gray-200 sticky top-0">
+                  <thead className="bg-gray-50 border-b border-gray-200 sticky top-0">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">File Name</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Uploaded By</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Time</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">File Type</th>
-                      <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">Records</th>
-                      <th className="px-6 py-3 text-center text-xs font-semibold text-gray-600 uppercase tracking-wider w-20">Actions</th>
+                      <th className="px-6 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">File Name</th>
+                      <th className="px-6 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">Uploaded By</th>
+                      <th className="px-6 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">Time</th>
+                      <th className="px-6 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">File Type</th>
+                      <th className="px-6 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">Records</th>
+                      <th className="px-6 py-3.5 text-center text-xs font-bold text-gray-700 uppercase tracking-wider w-20">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-200">
@@ -1065,8 +1058,8 @@ const [sessionId, setSessionId] = useState(null);
                 )}
               </div>
 
-              {/* Table */}
-              <div className="bg-white rounded-none shadow-sm overflow-hidden -mx-6">
+              {/* Table — single bounded box; wide data scrolls horizontally INSIDE this box, never the page */}
+              <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden w-full max-w-full">
                 {/* Search bar */}
                 <div className="px-6 py-4 border-b border-gray-200 bg-gray-50">
                   <div className="flex items-center gap-3">

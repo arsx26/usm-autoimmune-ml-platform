@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Fragment } from 'react';
+import { Link } from 'react-router-dom';
 import { ChevronRight, Target, Download, CheckCircle2, Sparkles, Info, AlertCircle, Loader2, X } from 'lucide-react';
 import { BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import DashboardLayout from '../components/DashboardLayout';
@@ -7,7 +8,7 @@ import CommentThread from '../components/CommentThread';
 import { scorecardAPI, trainingAPI } from '../services/api-complete';
 import { authAPI } from '../services/api';
 
-export default function ClinicalScorecardPage() {
+export default function ClinicalScorecardPage({ embedded = false }) {
   const [user, setUser] = useState(null);
   
   // === STATE MANAGEMENT ===
@@ -264,9 +265,12 @@ export default function ClinicalScorecardPage() {
   const selectedBinTable = getCurrentBinTable();
   const selectedModel = models.find(m => m.id === selectedModelId);
 
+  // When embedded in the unified Patient Scoring hub, drop our own chrome
+  // (sidebar + page header) so the hub provides a single frame.
+  const Wrapper = embedded ? Fragment : DashboardLayout;
   return (
-    <DashboardLayout>
-      <PageHeader title="Clinical Scorecard" subtitle="Patient Scoring" user={user} />
+    <Wrapper>
+      {!embedded && <PageHeader title="Clinical Scorecard" subtitle="Patient Scoring" user={user} />}
 
       <main className="flex-1 overflow-y-auto p-6" style={{ zoom: 0.78, background: '#FAFBFC' }}>
         <div className="max-w-7xl mx-auto space-y-6">
@@ -327,7 +331,7 @@ export default function ClinicalScorecardPage() {
                 </select>
                 {!loading && models.length === 0 && (
                   <p className="text-sm text-amber-600 mt-1.5">
-                    No promoted models yet — promote one in the <a href="/models" className="underline font-medium">Model Registry</a> first.
+                    No promoted models yet — promote one in the <Link to="/models" className="underline font-medium">Model Registry</Link> first.
                   </p>
                 )}
               </div>
@@ -339,8 +343,8 @@ export default function ClinicalScorecardPage() {
                   </div>
                 ) : (
                   <div className="flex items-center gap-2 text-sm text-gray-500">
-                    <div className="w-5 h-5 border-2 border-gray-300 rounded" />
-                    Not Generated
+                    <div className="w-5 h-5 border-2 border-gray-300 rounded-full" />
+                    Not generated yet
                   </div>
                 )}
               </div>
@@ -883,6 +887,6 @@ export default function ClinicalScorecardPage() {
           </section>
         </div>
       </main>
-    </DashboardLayout>
+    </Wrapper>
   );
 }

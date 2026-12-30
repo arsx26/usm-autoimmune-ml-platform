@@ -226,19 +226,36 @@ async def get_review_summary(
         if _ds_ids else {}
     )
 
+    # A trained model's dataset_id points to its dataset-GENERATION job, not the
+    # raw upload batch — but PipelineRun lineage (labeling, preprocessing, LASSO,
+    # target) is keyed by the raw batch. Resolve each promoted model's raw batch
+    # (from the model's own result, else its dataset-generation job's params) so
+    # base models get their full lineage too, not just ensembles that happen to
+    # match on training_job_id.
+    raw_batch_by_model: dict = {}
+    for m in promoted_jobs:
+        rb = (m.result or {}).get("batch_id")
+        if not rb or rb == "unknown":
+            dsj = ds_jobs_by_id.get(m.dataset_id)
+            rb = (dsj.params or {}).get("batch_id") if dsj else None
+        if rb and rb != "unknown":
+            raw_batch_by_model[m.job_id] = rb
+
     # Lineage lookups are only consulted for the promoted models above — by
-    # training_job_id, and by dataset_id used as a batch key below. Load just
-    # those runs (plus any fork ancestors they reference, for the forked-from
-    # label) rather than every PipelineRun ever created, which was an unbounded
-    # table scan on each dashboard load.
+    # training_job_id, by raw batch, and by dataset_id. Load just those runs
+    # (plus any fork ancestors they reference, for the forked-from label) rather
+    # than every PipelineRun ever created, which was an unbounded table scan on
+    # each dashboard load.
     _promoted_ids = [m.job_id for m in promoted_jobs]
     _dataset_ids = [m.dataset_id for m in promoted_jobs if m.dataset_id]
-    if _promoted_ids or _dataset_ids:
+    _raw_batches = list({v for v in raw_batch_by_model.values()})
+    if _promoted_ids or _dataset_ids or _raw_batches:
         primary_runs = (
             db.query(PipelineRun)
             .filter(or_(
                 PipelineRun.training_job_id.in_(_promoted_ids),
                 PipelineRun.batch_id.in_(_dataset_ids),
+                PipelineRun.batch_id.in_(_raw_batches),
             ))
             .all()
         )
@@ -260,7 +277,11 @@ async def get_review_summary(
         key = f"trained_model:{m.job_id}"
         result = m.result or {}
         auc = m.test_auc if m.test_auc is not None else result.get("test_auc") or result.get("oof_auc")
-        lr = run_by_trainjob.get(m.job_id) or (run_by_batch.get(m.dataset_id) if m.dataset_id else None)
+        lr = (
+            run_by_trainjob.get(m.job_id)
+            or run_by_batch.get(raw_batch_by_model.get(m.job_id))
+            or (run_by_batch.get(m.dataset_id) if m.dataset_id else None)
+        )
         lineage = None
         if lr:
             lineage = {

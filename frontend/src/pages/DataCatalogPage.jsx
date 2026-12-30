@@ -31,10 +31,12 @@ import {
   ChevronDown
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import PageHeader from '../components/PageHeader';
 import { flexibleAPI, authAPI } from '../services/api';
 
 export default function DataCatalogPage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   
@@ -148,8 +150,6 @@ export default function DataCatalogPage() {
       // Include both staging (just uploaded) and saved files
       const response = await flexibleAPI.getRecentUploads(100, true, true, ownerOnly);
       
-      console.log('[Data Catalog] API Response:', response);
-      console.log('[Data Catalog] Sample upload:', response.uploads?.[0]);
       
       // Transform backend data to match our UI format
       const transformedDatasets = response.uploads.map((upload, index) => {
@@ -211,8 +211,6 @@ export default function DataCatalogPage() {
         };
       });
       
-      console.log('[Data Catalog] Transformed datasets:', transformedDatasets);
-      console.log('[Data Catalog] Sample transformed:', transformedDatasets[0]);
       
       setDatasets(transformedDatasets);
     } catch (err) {
@@ -225,12 +223,11 @@ export default function DataCatalogPage() {
   
   // Handle dataset action navigation
   const handleViewData = (dataset) => {
-    console.log('[Data Catalog] View Data clicked:', dataset);
     
     const targetSessionId = dataset.sessionId || dataset.batchId || dataset.id;
     
     if (!targetSessionId) {
-      alert('No session ID available to view data');
+      showToast('warning', 'No session ID available to view data');
       return;
     }
     
@@ -247,27 +244,16 @@ export default function DataCatalogPage() {
   };
   
   const handleCheckQuality = (dataset) => {
-    console.log('[Data Catalog] Check Quality clicked:', dataset);
-    // Navigate to Data Quality Detail page with batch ID
-    if (dataset.batchId) {
-      navigate(`/data-quality/${dataset.batchId}`);
-    } else if (dataset.sessionId) {
-      navigate(`/data-quality/${dataset.sessionId}`);
-    } else {
-      alert('No batch ID available for quality check');
-    }
+    // Quality/EDA both live on the real EDA detail page (real per-column stats,
+    // missing-value counts, distributions) — no separate mock quality screen.
+    const id = dataset.batchId || dataset.sessionId;
+    if (id) navigate(`/eda-detail/${id}`);
   };
   
   const handleRunEDA = (dataset) => {
-    console.log('[Data Catalog] Run EDA clicked:', dataset);
-    // Navigate to EDA Explorer page (route is /eda not /eda-explorer)
-    if (dataset.batchId) {
-      navigate(`/eda/${dataset.batchId}`);
-    } else if (dataset.sessionId) {
-      navigate(`/eda/${dataset.sessionId}`);
-    } else {
-      navigate('/eda');
-    }
+    // EDA detail lives at /eda-detail/:id and keys off the batch (or session) id.
+    const id = dataset.batchId || dataset.sessionId;
+    if (id) navigate(`/eda-detail/${id}`);
   };
   
   // Get format badge
@@ -303,6 +289,7 @@ export default function DataCatalogPage() {
   
   return (
     <DashboardLayout>
+      <Toast toast={toast} onDismiss={dismissToast} />
       <PageHeader title="Data Catalog" subtitle="Your upload & data history" user={user} />
 
       <div className="flex-1 overflow-y-auto p-6" style={{ background: '#FAFBFC', zoom: 0.78 }}>
@@ -435,22 +422,7 @@ export default function DataCatalogPage() {
                       <SortIcon column="rowCount" />
                     </div>
                   </th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">
-                    Columns
-                  </th>
-                  <th className="px-4 py-3 text-left font-semibold text-gray-700">
-                    Size
-                  </th>
-                  <th 
-                    className="px-4 py-3 text-left font-semibold text-gray-700 cursor-pointer hover:bg-gray-100 transition-colors"
-                    onClick={() => handleSort('qualityScore')}
-                  >
-                    <div className="flex items-center gap-2">
-                      <span>Quality</span>
-                      <SortIcon column="qualityScore" />
-                    </div>
-                  </th>
-                  <th 
+                  <th
                     className="px-4 py-3 text-left font-semibold text-gray-700 cursor-pointer hover:bg-gray-100 transition-colors"
                     onClick={() => handleSort('uploadedAt')}
                   >
@@ -478,7 +450,9 @@ export default function DataCatalogPage() {
                     <td className="px-4 py-3">
                       <div>
                         <div className="font-medium text-gray-900">{dataset.name}</div>
-                        <div className="text-xs text-gray-500 truncate max-w-xs">{dataset.filename}</div>
+                        {dataset.filename && dataset.filename !== dataset.name && (
+                          <div className="text-xs text-gray-500 truncate max-w-xs">{dataset.filename}</div>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -488,16 +462,7 @@ export default function DataCatalogPage() {
                       {dataset.rowCount >= 0 ? dataset.rowCount.toLocaleString() : 'N/A'}
                     </td>
                     <td className="px-4 py-3 text-gray-700">
-                      {dataset.columnCount >= 0 ? dataset.columnCount : 'N/A'}
-                    </td>
-                    <td className="px-4 py-3 text-gray-700">
-                      {dataset.fileSize}
-                    </td>
-                    <td className="px-4 py-3">
-                      {getQualityBadge(dataset.qualityScore)}
-                    </td>
-                    <td className="px-4 py-3 text-gray-700">
-                      {new Date(dataset.uploadedAt).toLocaleDateString('en-US', { 
+                      {new Date(dataset.uploadedAt).toLocaleDateString('en-US', {
                         month: 'short', 
                         day: 'numeric',
                         year: 'numeric'

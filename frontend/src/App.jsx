@@ -6,33 +6,20 @@ import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import DashboardPage from './pages/DashboardPage';
 import DataPipelinePage from './pages/DataPipelinePage';
-import DataIngestionPage from './pages/DataIngestionPage';
 import DataPreparationPage from './pages/DataPreparationPage';
 import DataCleaningPage from './pages/DataCleaningPage';
 import DataCatalogPage from './pages/DataCatalogPage';
 import MLPreparationQueuePage from './pages/MLPreparationQueuePage';
-import EDAWorkbenchPage from './pages/EDAWorkbenchPage';
 import EDADetailPage from './pages/EDADetailPage';
-import DataQualityDetailPage from './pages/DataQualityDetailPage';
-import DataQualityDashboardPage from './pages/DataQualityDashboardPage';
 import TrainingJobsPage from './pages/TrainingJobsPage';
 import ModelRegistryPage from './pages/ModelRegistryPage';
-import ModelComparisonPage from './pages/ModelComparisonPage';
-import BatchPredictionPage from './pages/BatchPredictionPage';
+import PatientScoringHub from './pages/PatientScoringHub';
 import PredictionsHistoryPage from './pages/PredictionsHistoryPage';
-import HyperparameterTuningPage from './pages/HyperparameterTuningPage';
 import UserProfilePage from './pages/UserProfilePage';
-import DataQualityWorkbenchPage from './pages/DataQualityWorkbenchPage';
-import ClinicalScorecardPage from './pages/ClinicalScorecardPage';
+import SettingsPage from './pages/SettingsPage';
 import ModelExplainabilityPage from './pages/ModelExplainabilityPageConnected';
 import ClinicianExplainPage from './pages/ClinicianExplainPage';
-import ClinicianScorecardPage from './pages/ClinicianScorecardPage';
-import PatientClassifierPage from './pages/PatientClassifierPage';
 import FeatureImportancePage from './pages/FeatureImportancePage';
-import ExperimentLogPage from './pages/ExperimentLogPage';
-import ComputeMonitorPage from './pages/ComputeMonitorPage';
-import DataRepositoryPage from './pages/DataRepositoryPage';
-import MissionControlPage from './pages/MissionControlPage';
 import ClinicalReviewPage from './pages/ClinicalReviewPage';
 import ClinicianHomePage from './pages/ClinicianHomePage';
 import ProtectedRoute from './components/ProtectedRoute';
@@ -53,12 +40,11 @@ function ExplainRoute() {
   return role === 'clinician' ? <ClinicianExplainPage /> : <ModelExplainabilityPage />;
 }
 
-// /scorecard renders a calculator-first, risk-band Patient Scoring page for
-// clinicians, and the full research scorecard builder for everyone else.
+// /scorecard renders the unified Patient Scoring hub: clinicians get the
+// calculator-first scorecard directly; researchers get a single page with a
+// mode switch between single-patient scoring and whole-cohort predictions.
 function ScorecardRoute() {
-  let role = '';
-  try { role = (JSON.parse(localStorage.getItem('user') || '{}').role) || ''; } catch { role = ''; }
-  return role === 'clinician' ? <ClinicianScorecardPage /> : <ClinicalScorecardPage />;
+  return <PatientScoringHub />;
 }
 
 function App() {
@@ -151,22 +137,6 @@ function App() {
           }
         />
         <Route
-          path="/eda-workbench"
-          element={
-            <ProtectedRoute>
-              <EDAWorkbenchPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/eda-workbench/:id"
-          element={
-            <ProtectedRoute>
-              <EDAWorkbenchPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
           path="/eda-detail/:id"
           element={
             <ProtectedRoute>
@@ -174,11 +144,12 @@ function App() {
             </ProtectedRoute>
           }
         />
+        {/* Quality view = the real EDA detail page (real stats, no mock numbers). */}
         <Route
           path="/data-quality/:id"
           element={
             <ProtectedRoute>
-              <DataQualityDetailPage />
+              <EDADetailPage />
             </ProtectedRoute>
           }
         />
@@ -198,35 +169,17 @@ function App() {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/model-comparison"
-          element={
-            <ProtectedRoute>
-              <ModelComparisonPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/batch-prediction"
-          element={
-            <ProtectedRoute>
-              <BatchPredictionPage />
-            </ProtectedRoute>
-          }
-        />
+        {/* Comparison is now the "Compare" tab inside the Model Registry.
+            Redirect the old standalone path to the registry. */}
+        <Route path="/model-comparison" element={<Navigate to="/models" replace />} />
+        {/* Batch prediction now lives inside the unified Patient Scoring hub —
+            keep the old path working by redirecting to the cohort mode. */}
+        <Route path="/batch-prediction" element={<Navigate to="/scorecard?mode=cohort" replace />} />
         <Route
           path="/predictions-history"
           element={
             <ProtectedRoute>
               <PredictionsHistoryPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/tuning"
-          element={
-            <ProtectedRoute>
-              <HyperparameterTuningPage />
             </ProtectedRoute>
           }
         />
@@ -239,10 +192,10 @@ function App() {
           }
         />
         <Route
-          path="/data-quality"
+          path="/settings"
           element={
             <ProtectedRoute>
-              <DataQualityWorkbenchPage />
+              <SettingsPage />
             </ProtectedRoute>
           }
         />
@@ -263,14 +216,6 @@ function App() {
           }
         />
         <Route
-          path="/classifier"
-          element={
-            <ProtectedRoute>
-              <PatientClassifierPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
           path="/features"
           element={
             <ProtectedRoute>
@@ -278,30 +223,8 @@ function App() {
             </ProtectedRoute>
           }
         />
-        <Route
-          path="/experiments"
-          element={
-            <ProtectedRoute>
-              <ExperimentLogPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/compute"
-          element={
-            <ProtectedRoute>
-              <ComputeMonitorPage />
-            </ProtectedRoute>
-          }
-        />
-        <Route
-          path="/repository"
-          element={
-            <ProtectedRoute>
-              <DataRepositoryPage />
-            </ProtectedRoute>
-          }
-        />
+        {/* Catch-all: anything unknown lands on the role's home instead of a blank screen. */}
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </Router>
     </ThemeProvider>

@@ -6,6 +6,7 @@ import {
   Users, Calendar, BarChart3, ArrowUpDown, ShieldCheck, Cpu, Link2, Check
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import CommentThread from '../components/CommentThread';
 import { reviewAPI } from '../services/api';
 
 // ── Plain-language helpers ───────────────────────────────────────────────
@@ -252,7 +253,7 @@ function ModelCard({ model, comments, canSign, onSigned }) {
   };
 
   return (
-    <div className="rounded-2xl border border-white/40 bg-white/80 backdrop-blur-sm p-5">
+    <div className="rounded-2xl border border-white/40 bg-white border border-gray-200 shadow-sm p-5">
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="font-syne text-base font-bold text-gray-900">{model.model_name || model.job_id?.slice(0, 8)}</h3>
@@ -342,6 +343,11 @@ function AnalysisTrace({ lineage, showNumbers }) {
                 )}
               </>
             ) : <p className="text-gray-500">No labeling details recorded for this analysis.</p>}
+            {lineage.batch_id && (
+              <div className="mt-3">
+                <CommentThread artifactType="labeling_ruleset" artifactId={lineage.batch_id} label="Labeling" />
+              </div>
+            )}
           </Stage>
 
           {/* 3 · Cleaning */}
@@ -853,6 +859,13 @@ function ModelRow({ model, comments, canSign, onSigned, open, onToggle }) {
 
             <TrainingReportBlock report={report} />
 
+            {!model.lineage && (model.ml_prep?.found || hasReport) && (
+              <p className="mt-3 text-xs text-gray-500 flex items-start gap-1.5 bg-amber-50/60 border border-amber-100 rounded-lg p-2.5">
+                <Info className="w-3.5 h-3.5 flex-shrink-0 mt-px text-amber-500" />
+                <span>The step-by-step trace — <strong>patient grouping</strong>, <strong>cleaning steps</strong>, and <strong>feature selection</strong> — wasn’t recorded for this model, so it can’t be shown here. The settings above are what we have. To capture the full trace, the researcher can re-run this dataset through the ML-prep workflow.</span>
+              </p>
+            )}
+
             {!model.ml_prep?.found && !model.lineage && !hasReport && (
               <p className="text-xs text-gray-400 flex items-start gap-1.5"><Info className="w-3.5 h-3.5 flex-shrink-0 mt-px" /> The build details weren’t recorded for this model.</p>
             )}
@@ -960,7 +973,7 @@ export default function ClinicalReviewPage() {
 
   return (
     <DashboardLayout>
-      <div className="px-6 lg:px-8 py-6 w-full">
+      <div className="px-6 lg:px-8 py-6 w-full min-h-screen" style={{ zoom: 0.78, background: '#FAFBFC' }}>
 
         {/* Hero */}
         <div className="rounded-2xl p-6 mb-5 relative overflow-hidden"
@@ -997,9 +1010,9 @@ export default function ClinicalReviewPage() {
           <div>
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-gray-500" />
-              <h2 className="font-display text-lg font-bold text-gray-900">Models in clinical use</h2>
+              <h2 className="font-display text-lg font-bold text-gray-900">Promoted models</h2>
             </div>
-            <p className="text-xs text-gray-500 mt-0.5">The models the research team promoted for patient scoring.</p>
+            <p className="text-xs text-gray-500 mt-0.5">Models the research team promoted — review and sign off before they are used for patient scoring.</p>
           </div>
           <div className="flex items-center gap-2">
             {researchers.length > 1 && (
@@ -1044,7 +1057,7 @@ export default function ClinicalReviewPage() {
             <div className="rounded-2xl border border-gray-200 bg-white p-10 text-center text-sm text-gray-500">
               <ClipboardCheck className="w-10 h-10 mx-auto mb-2 text-gray-300" />
               {promoted.length === 0
-                ? 'No models are in clinical use yet. When the research team promotes a model, it appears here with its full data-to-model trace.'
+                ? 'No models have been promoted for review yet. When the research team promotes a model, it appears here with its full data-to-model trace.'
                 : tab === 'needs'
                   ? 'Nothing is waiting for your review right now.'
                   : `No ${tab === 'all' ? '' : tab + ' '}models${researcher !== 'all' ? ` from ${researcher}` : ''}.`}

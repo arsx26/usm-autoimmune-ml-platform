@@ -14,11 +14,14 @@ import {
   Clock, FolderOpen, List, Grid3x3, SortAsc
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import PageHeader from '../components/PageHeader';
 import { flexibleAPI } from '../services/api';
 import { authAPI } from '../services/api';
+import { pipelineRunAPI } from '../services/api';
 
 export default function MLPreparationQueuePage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const { id: highlightId } = useParams();
   const highlightRef = useRef(null);
@@ -140,9 +143,42 @@ export default function MLPreparationQueuePage() {
   };
   
   const handleTrain = (datasetId) => navigate('/training', { state: { dataset_id: datasetId } });
+
+  // Cross-researcher continuation: fork another researcher's dataset into the
+  // caller's own editable copy, then open the ML-prep workflow on that copy.
+  // (Direct editing would collide on shared rows, so we always copy first.)
+  const [forkingId, setForkingId] = useState(null);
+  const handleContinueFromOwner = async (dataset) => {
+    try {
+      setForkingId(dataset.id);
+      const res = await pipelineRunAPI.fork(dataset.id);
+      navigate('/ml-prep-workflow', {
+        state: {
+          fromDataCatalog: true,
+          startTab: 'labeling',
+          forkedFrom: dataset.id,
+          preselectedBatch: {
+            id: res.batch_id,
+            name: `${dataset.file_name || 'Dataset'} (your copy)`,
+            uploadedAt: new Date().toISOString(),
+            totalRecords: res.row_count || dataset.row_count || 0,
+            labeledRecords: dataset.labeled_count || 0,
+            features: dataset.column_count || 0,
+            status: 'saved',
+            owner: 'You',
+          },
+        },
+      });
+    } catch (e) {
+      console.error('Fork failed:', e);
+      showToast('warning', `Could not start from this dataset: ${e?.response?.data?.detail || e.message}`);
+    } finally {
+      setForkingId(null);
+    }
+  };
   
   const handleView = (datasetId, status) => {
-    if (status === 'preview') navigate('/data-pipeline', { state: { sessionId: datasetId } });
+    if (status === 'preview') navigate('/data-preparation', { state: { sessionId: datasetId } });
     else navigate(`/eda-detail/${datasetId}`);
   };
   
@@ -171,6 +207,7 @@ export default function MLPreparationQueuePage() {
 
   return (
     <DashboardLayout>
+      <Toast toast={toast} onDismiss={dismissToast} />
       <PageHeader title="ML Preparation Queue" subtitle="ML Queue" user={user} />
       
       {/* CONTENT */}
@@ -326,7 +363,7 @@ export default function MLPreparationQueuePage() {
                 <FolderOpen className="w-20 h-20 mb-4 text-gray-300" />
                 <p className="text-lg font-semibold">No datasets found</p>
                 <p className="text-sm mt-1 mb-4">Upload data to get started</p>
-                <button onClick={() => navigate('/data-pipeline')} className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors text-sm font-medium">
+                <button onClick={() => navigate('/data-preparation')} className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 transition-colors text-sm font-medium">
                   Upload New Data
                 </button>
               </div>
@@ -386,9 +423,24 @@ export default function MLPreparationQueuePage() {
                             </button>
                             
                             {!dataset.is_owner && (
-                              <span className="px-2 py-1 text-[10px] font-medium text-gray-400 bg-gray-100 rounded-md" title="You can only view this dataset">
-                                View only
-                              </span>
+                              <>
+                                {/* Train directly on another researcher's prepared data (no copy needed — training never mutates the source) */}
+                                {dataset.ml_prep_status === 'ml_ready' && (
+                                  <button onClick={() => handleTrain(dataset.id)} className="p-2 text-gray-600 hover:text-green-600 hover:bg-green-50 rounded-lg transition-colors" title="Train a model on this researcher's prepared data">
+                                    <Play size={16} />
+                                  </button>
+                                )}
+                                {/* Continue the ML prep from here: forks into your own editable copy first */}
+                                <button
+                                  onClick={() => handleContinueFromOwner(dataset)}
+                                  disabled={forkingId === dataset.id}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-purple-700 bg-purple-50 hover:bg-purple-100 rounded-lg transition-colors disabled:opacity-50"
+                                  title="Copy this dataset into your own workspace and continue ML preparation"
+                                >
+                                  {forkingId === dataset.id ? <Loader2 size={14} className="animate-spin" /> : <Edit3 size={14} />}
+                                  {forkingId === dataset.id ? 'Copying…' : 'Continue from here'}
+                                </button>
+                              </>
                             )}
                             
                             {/* ML Prep and Delete - only for owners */}

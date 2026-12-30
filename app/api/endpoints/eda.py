@@ -557,7 +557,18 @@ async def handle_missing_values(
             raise HTTPException(status_code=400, detail="No data found in records")
         
         df = pd.DataFrame(data_rows)
-        
+
+        # The UI sends {"default": "<strategy>"} meaning "apply this to every column".
+        # The preprocessor expects a per-column map, so expand it here: the chosen
+        # strategy applies to numeric columns, and categorical columns always use mode.
+        # (Without this expansion 'default' is treated as a column name and no imputation runs.)
+        if isinstance(strategy, dict) and set(strategy.keys()) <= {"default", "all"}:
+            default_strat = strategy.get("default") or strategy.get("all") or "median"
+            strategy = {
+                col: (default_strat if pd.api.types.is_numeric_dtype(df[col]) else "mode")
+                for col in df.columns
+            }
+
         # Apply preprocessing
         preprocessor = DataPreprocessor()
         df_processed, report = preprocessor.handle_missing_values(df, strategy, threshold)

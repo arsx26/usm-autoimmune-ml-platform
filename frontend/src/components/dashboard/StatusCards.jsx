@@ -7,8 +7,8 @@ export function DatasetStatusCard({ count }) {
     <div 
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
-        background: 'linear-gradient(135deg, #FAF8FF 0%, #F3EEF9 60%, #EDE5F5 100%)',
-        border: '1px solid rgba(156,39,176,0.10)',
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
         boxShadow: '0 4px 16px rgba(74,18,89,0.06), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
@@ -32,8 +32,8 @@ export function DataQualityCard({ issues, labeledPct = 0 }) {
     <div
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
-        background: 'linear-gradient(135deg, #FFF8FE 0%, #F9EDFD 60%, #F3E0F9 100%)',
-        border: '1px solid rgba(194,24,91,0.10)',
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
         boxShadow: '0 4px 16px rgba(156,39,176,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
@@ -143,8 +143,8 @@ export function GPUStatusCard({ percentage, used, total }) {
     <div 
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
-        background: 'linear-gradient(135deg, #FFF5FC 0%, #FAE8F7 60%, #F5DDF4 100%)',
-        border: '1px solid rgba(216,27,96,0.10)',
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
         boxShadow: '0 4px 16px rgba(194,24,91,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
@@ -176,8 +176,8 @@ export function BestModelCard({ auc, modelName, accuracy }) {
     <div
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
-        background: 'linear-gradient(135deg, #FFF5FC 0%, #FAE8F7 60%, #F5DDF4 100%)',
-        border: '1px solid rgba(216,27,96,0.10)',
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
         boxShadow: '0 4px 16px rgba(194,24,91,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
@@ -204,8 +204,8 @@ export function TrainedModelsCard({ count, training }) {
     <div 
       className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
       style={{
-        background: 'linear-gradient(135deg, #F8F5FF 0%, #EEE5FA 60%, #E6D8F5 100%)',
-        border: '1px solid rgba(106,20,120,0.10)',
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
         boxShadow: '0 4px 16px rgba(74,18,89,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
       }}
     >
@@ -217,6 +217,32 @@ export function TrainedModelsCard({ count, training }) {
         <div className="text-5xl font-bold text-[#0A0118] mb-2 leading-none">{count}</div>
         <div className="text-sm text-[#4a5568]">
           {training > 0 ? `${training} currently training` : 'All models ready'}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Models promoted into clinical use (ties the researcher view to the clinician side)
+export function ClinicalUseCard({ count = 0 }) {
+  return (
+    <div
+      className="h-full min-h-[152px] rounded-3xl p-5 border transition-all flex flex-col justify-between hover:shadow-lg"
+      style={{
+        background: '#ffffff',
+        border: '1px solid #E8EAF0',
+        boxShadow: '0 4px 16px rgba(74,18,89,0.07), inset 0 1px 0 rgba(255,255,255,0.8)'
+      }}
+    >
+      <div className="flex items-center justify-between mb-3">
+        <span className="text-xs text-[#4a5568] uppercase tracking-wider font-semibold">In Clinical Use</span>
+        <span className={`w-2 h-2 rounded-full ${count > 0 ? 'bg-emerald-500' : 'bg-slate-300'}`} />
+      </div>
+
+      <div className="mb-2">
+        <div className="text-5xl font-bold text-[#0A0118] mb-2 leading-none">{count}</div>
+        <div className="text-sm text-[#4a5568]">
+          {count > 0 ? 'Promoted for patient scoring' : 'No models promoted yet'}
         </div>
       </div>
     </div>
