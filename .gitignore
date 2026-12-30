@@ -72,6 +72,11 @@ venv.bak/
 *.jpeg
 *.tiff
 
+# Keep documentation images tracked despite the blanket image ignores above
+!docs/images/
+!docs/images/*.png
+!docs/images/*.jpg
+
 # === Models & Artifacts ===
 /models/**
 *.pkl

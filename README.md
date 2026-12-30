@@ -85,9 +85,29 @@ A full-stack machine learning platform for autoimmune disease research at Univer
 
 ## Architecture
 
+The platform runs an **8-layer data-to-model pipeline** — from multi-format ingestion, through human-in-the-loop validation, structured storage, ML preparation, and multi-algorithm training with an ensemble meta-learner, to evaluation — all underpinned by a security & infrastructure layer.
+
+![USM Autoimmune ML Platform — Data Architecture](docs/images/data-architecture.png)
+
+| Layer | Responsibility |
+|---|---|
+| **Data Sources** | Structured (CSV, XLSX, DB tables, Parquet), semi-structured (JSON, XML), and unstructured (PDF, IMG, txt) inputs via API & app integration |
+| **Layer 1 — Data Ingestion** | Upload → Validate → Preview → Versioning → Audit Trail |
+| **Layer 2A — Structured Data** | Auto-detect columns, extract metadata, infer data types, confidence scores |
+| **Layer 2B — Unstructured Data** | Raw file stored in MinIO, Stage 1 OCR processing, Stage 2 NER extraction, feature extraction with confidence scores |
+| **Layer 3 — Validation Queue** | Column-mapping review, OCR output review, cleaning-ops selection, feature-extraction validation (human-in-the-loop) |
+| **Layer 4 — Storage (PostgreSQL)** | Fact & dimension tables — reached only once all validation checkpoints are approved |
+| **Layer 5 — Data Cleaning & Preprocessing** | Data-quality validation, cleaning, aggregation, validation report |
+| **Layer 6 — ML Prep** | Derive longitudinal features, calculate ratios, extract temporal features, encode categorical variables |
+| **Layer 7 — ML Training** | XGBoost, LightGBM, CatBoost, AdaBoost, KNN, SVM, MLP, Decision Trees, Random Forest, Logistic Regression — plus an ensemble **meta-learner** (model evaluation & registry) |
+| **Layer 8 — Evaluation Metrics** | Accuracy, precision, confusion matrix, AUC-ROC, F1, model comparison |
+| **Security & Infrastructure** | JWT auth & API-key management, TLS 1.3 (API) / AES-256 (MinIO) / database encryption, RBAC authorization, private overlay network, daily PostgreSQL & weekly MinIO backups, full audit trail (HIPAA/PDPA-aligned) |
+
+### Runtime components
+
 ```
 +-----------------------+          +----------------------------+
-|  React 18 Frontend    |<--REST-->|  FastAPI Backend (:8001)   |
+|  React 18 Frontend    |<--REST-->|  FastAPI Backend           |
 |  (Vite, Recharts)     |          |  SQLAlchemy ORM            |
 +-----------------------+          +------------+---------------+
                                                 |
@@ -187,7 +207,7 @@ VITE_API_BASE_URL=http://localhost:8001/api/v1
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/your-org/usm-autoimmune-ml-platform.git
+git clone https://github.com/arsx26/usm-autoimmune-ml-platform.git
 cd usm-autoimmune-ml-platform
 ```
 
