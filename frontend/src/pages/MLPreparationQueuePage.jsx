@@ -177,9 +177,21 @@ export default function MLPreparationQueuePage() {
     }
   };
   
-  const handleView = (datasetId, status) => {
-    if (status === 'preview') navigate('/data-preparation', { state: { sessionId: datasetId } });
-    else navigate(`/eda-detail/${datasetId}`);
+  const handleView = (dataset) => {
+    if (dataset.status === 'preview') {
+      // Preview = a preprocessed session not yet labeled. Use the fromPreprocessing
+      // path so DataPreparationPage auto-selects this exact dataset on arrival.
+      navigate('/data-preparation', {
+        state: {
+          fromPreprocessing: true,
+          sessionId: dataset.id,
+          datasetName: dataset.file_name || 'Preprocessed Dataset',
+          rowCount: dataset.row_count || 0,
+        },
+      });
+    } else {
+      navigate(`/eda-detail/${dataset.id}`);
+    }
   };
   
   const getStatusBadge = (dataset) => {
@@ -418,7 +430,7 @@ export default function MLPreparationQueuePage() {
                         <td className="px-6 py-4">{getStatusBadge(dataset)}</td>
                         <td className="px-6 py-4 text-right">
                           <div className="flex items-center justify-end gap-1">
-                            <button onClick={() => handleView(dataset.id, dataset.status)} className="p-2 text-gray-600 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition-colors" title="View Details">
+                            <button onClick={() => handleView(dataset)} className="p-2 text-gray-600 hover:text-purple-600 hover:bg-purple-50 rounded-lg transition-colors" title="View Details">
                               <Eye size={16} />
                             </button>
                             

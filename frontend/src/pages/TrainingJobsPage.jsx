@@ -623,7 +623,7 @@ export default function TrainingJobsPage() {
       
       // Show detailed error message
       const errorMsg = error.response?.data?.detail || error.message;
-      showToast('success', `Failed to start ensemble training:\n\n${errorMsg}\n\nDataset ID: ${activeRun?.datasetId}\nBase Models: ${completedModels.map(m => m.jobId).join(', ')}`);
+      showToast('warning', `Failed to start ensemble training:\n\n${errorMsg}\n\nDataset ID: ${activeRun?.datasetId}\nBase Models: ${completedModels.map(m => m.jobId).join(', ')}`);
     }
   };
 

@@ -115,6 +115,10 @@ export default function ModelRegistryPage() {
     next.has(id) ? next.delete(id) : next.add(id);
     return next;
   });
+  // Stable array identity: only changes when the selection actually changes, so
+  // unrelated re-renders of the Compare tab don't re-trigger ModelComparisonView's
+  // preselect effect (which would re-fetch metrics and reset pagination).
+  const compareIds = useMemo(() => Array.from(compareSelection), [compareSelection]);
 
   // Fetch models from API and load user
   useEffect(() => {
@@ -547,7 +551,7 @@ export default function ModelRegistryPage() {
         {/* Compare tab — the former Model Comparison page, embedded */}
         {view === 'compare' && (
           <div className="flex-1">
-            <ModelComparisonView embedded preselectedIds={Array.from(compareSelection)} onBack={() => setView('models')} />
+            <ModelComparisonView embedded preselectedIds={compareIds} onBack={() => setView('models')} />
           </div>
         )}
       </div>

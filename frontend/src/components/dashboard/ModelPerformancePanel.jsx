@@ -38,7 +38,7 @@ export function ModelPerformancePanel({ performance, className = '' }) {
   // precision, F1) sit in the tiles below, where a low accuracy next to a high
   // AUC tells the real story instead of hiding it.
   const headlineLabel = 'ROC AUC';
-  const headlineValue = Number(rocAuc).toFixed(3);
+  const headlineValue = (rocAuc != null && Number(rocAuc) > 0) ? Number(rocAuc).toFixed(3) : 'N/A';
   const suspiciouslyHigh = rocAuc != null && Number(rocAuc) >= 0.99;
   // Flag the AUC↔accuracy gap explicitly: great ranking, poor actual classification.
   const aucAccGap = accuracy != null && accuracy > 0 && rocAuc != null
