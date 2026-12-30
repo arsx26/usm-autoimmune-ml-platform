@@ -69,7 +69,7 @@ export function FeatureImportancePanel({ features, meta = null, compact = false,
       </div>
 
       {/* Custom horizontal bar list — spreads to fill card */}
-      <div className={`${compact ? 'flex-1 flex flex-col justify-between' : 'space-y-2.5'} pr-1`}>
+      <div className={`${compact ? 'flex-1 flex flex-col gap-4' : 'space-y-2.5'} pr-1`}>
         {!isLive && (
           <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4">
             <BarChart3 className="w-8 h-8 text-slate-300 mb-3" />
@@ -112,16 +112,16 @@ export function FeatureImportancePanel({ features, meta = null, compact = false,
       </div>
       
       {/* Model Info */}
-      <div className={`relative text-xs text-gray-600 dark:text-gray-300 space-y-1 border-t border-gray-200 dark:border-purple-500/20 ${compact ? 'pt-3 p-2.5' : 'pt-4 p-3'} bg-gray-50 dark:bg-[#2D2640]/35 rounded-lg`}>
+      <div className={`relative text-xs space-y-1 border border-gray-200 ${compact ? 'pt-3 p-2.5' : 'pt-4 p-3'} bg-white rounded-lg`}>
         <div className="flex justify-between">
-          <span>Model Trained:</span>
-          <span className="font-semibold text-gray-800 dark:text-gray-200">
+          <span className="font-semibold text-black">Model trained</span>
+          <span className="font-bold text-black">
             {isLive ? (timeAgo(meta?.trainedAt) || 'Unknown') : '—'}
           </span>
         </div>
         <div className="flex justify-between">
-          <span>Model:</span>
-          <span className="font-semibold text-gray-800 dark:text-gray-200">
+          <span className="font-semibold text-black">Model</span>
+          <span className="font-bold text-black">
             {isLive ? (meta?.modelName || 'Unknown') : 'No trained model yet'}
           </span>
         </div>

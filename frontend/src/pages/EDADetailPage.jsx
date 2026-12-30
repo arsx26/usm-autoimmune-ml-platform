@@ -241,7 +241,7 @@ export default function EDADetailPage() {
         </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto p-6" style={{ background: 'linear-gradient(135deg, #EBEBEE 0%, #E8E5F5 50%, #F0EDF8 100%)', zoom: 0.80 }}>
+      <div className="flex-1 overflow-y-auto p-6" style={{ background: '#FAFBFC', zoom: 0.78 }}>
         
         {/* Dataset Info Card */}
         <div className="bg-white rounded-lg shadow-sm p-6 mb-6">

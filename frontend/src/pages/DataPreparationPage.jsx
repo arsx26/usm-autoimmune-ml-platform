@@ -200,6 +200,104 @@ const LABEL_TYPES = {
   }
 };
 
+// Maps each validation check to where it's fixed, how to fix it, and what happens
+// if a warning is left unaddressed. Keyed by the backend check id (check.name).
+const VALIDATION_FIX_GUIDE = {
+  data_exists:         { tab: 'upload',        label: 'Upload',           fix: 'This batch has no usable rows — import data before training.', ifIgnored: null },
+  minimum_records:     { tab: 'upload',        label: 'Upload',           fix: 'Import more records so the model has enough examples.', ifIgnored: 'You can still train, but a very small sample often does not generalise to new patients.' },
+  target_column_exists:{ tab: 'target',        label: 'Target Selection', fix: 'Choose and confirm the target column the model should predict.', ifIgnored: null },
+  target_completeness: { tab: 'labeling',      label: 'Labeling',         fix: 'Label more rows for this target on the Labeling tab.', ifIgnored: 'Unlabeled rows are simply excluded from training — fewer examples to learn from.' },
+  feature_count:       { tab: 'features',      label: 'Features',         fix: 'Too few usable inputs — add data or run feature engineering.', ifIgnored: 'With very few features the model may underfit and miss real signal.' },
+  missing_values:      { tab: 'preprocessing', label: 'Preprocessing',    fix: 'Run Imputation to fill the missing values.', ifIgnored: 'Columns/rows with gaps get imputed with defaults or dropped at train time, which can weaken the model.' },
+  data_types:          { tab: 'preprocessing', label: 'Preprocessing',    fix: 'Resolve the inconsistent column types in Preprocessing.', ifIgnored: 'Mixed types can be coerced unpredictably during training.' },
+  value_ranges:        { tab: 'preprocessing', label: 'Preprocessing',    fix: 'Run Winsorization to cap the extreme outliers.', ifIgnored: 'Extreme outliers distort scaling and can skew the model.' },
+  constant_columns:    { tab: 'preprocessing', label: 'Preprocessing',    fix: 'Drop constant columns with Variable Filtration.', ifIgnored: 'Constant columns carry no information — harmless, but they add noise to the feature list.' },
+  class_balance:       { tab: 'labeling',      label: 'Labeling',         fix: 'Label more of the minority group. The train/test split is stratified automatically at training time.', ifIgnored: 'Imbalanced classes bias the model toward the majority group and inflate accuracy.' },
+  jsonb_structure:     { tab: 'upload',        label: 'Upload',           fix: 'The stored data structure is malformed — re-import the batch.', ifIgnored: null },
+  preprocessing_metadata:{ tab: 'preprocessing', label: 'Preprocessing',  fix: 'Run the preprocessing steps so the transformations are recorded.', ifIgnored: 'Training can still run on raw values, but the run will not record how the data was prepared.' },
+};
+
+// Normalizes a validation report into the shape the Validation tab renders.
+// Accepts either the raw backend report (info/warnings/errors arrays) or an
+// already-normalized object, and always returns a `.checks` array so the render
+// never crashes on a persisted summary.
+function normalizeValidationReport(v) {
+  if (!v) return null;
+  if (Array.isArray(v.checks)) {
+    return {
+      status: v.status || (v.errors > 0 ? 'error' : v.warnings > 0 ? 'warning' : 'passed'),
+      total_checks: v.total_checks ?? v.checks.length,
+      passed: typeof v.passed === 'number' ? v.passed : v.checks.filter((c) => c.status === 'passed').length,
+      warnings: typeof v.warnings === 'number' ? v.warnings : v.checks.filter((c) => c.status === 'warning').length,
+      errors: typeof v.errors === 'number' ? v.errors : v.checks.filter((c) => c.status === 'error').length,
+      checks: v.checks,
+      recommendations: v.recommendations || [],
+      is_valid: v.is_valid ?? v.valid,
+      summary: v.summary,
+    };
+  }
+  const info = Array.isArray(v.info) ? v.info : [];
+  const warnings = Array.isArray(v.warnings) ? v.warnings : [];
+  const errors = Array.isArray(v.errors) ? v.errors : [];
+  const allChecks = [
+    ...info.map((c) => ({ ...c, status: 'passed' })),
+    ...warnings.map((c) => ({ ...c, status: c.severity === 'error' ? 'error' : 'warning' })),
+    ...errors.map((c) => ({ ...c, status: 'error' })),
+  ];
+  return {
+    status: v.valid ? (warnings.length > 0 ? 'warning' : 'passed') : 'error',
+    total_checks: allChecks.length,
+    passed: info.length,
+    warnings: warnings.filter((w) => w.severity !== 'error').length,
+    errors: errors.length + warnings.filter((w) => w.severity === 'error').length,
+    checks: allChecks.map((check) => ({
+      name: check.check || check.name || 'Unknown Check',
+      status: check.status,
+      message: check.message,
+      severity: check.severity || 'info',
+    })),
+    recommendations: v.recommendations || [],
+    is_valid: v.valid,
+    summary: v.summary,
+  };
+}
+
+// Compact number formatting for preprocessing before/after rows.
+function fmtPrepNum(v) {
+  if (v === null || v === undefined) return '—';
+  if (typeof v !== 'number') return String(v);
+  if (Number.isInteger(v)) return String(v);
+  return v.toFixed(2);
+}
+
+// Collapsible "What changed" panel showing per-column before→after rows.
+function PrepWhatChanged({ open, onToggle, count, rows, emptyText }) {
+  return (
+    <div className="mt-2">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex items-center gap-1.5 text-xs font-medium text-purple-primary hover:text-purple-700"
+      >
+        <span className={`inline-block transition-transform ${open ? 'rotate-90' : ''}`}>▸</span>
+        What changed{count != null ? ` (${count})` : ''}
+      </button>
+      {open && (
+        <div className="mt-2 max-h-48 overflow-y-auto rounded-lg border border-gray-100 bg-white divide-y divide-gray-50">
+          {(!rows || rows.length === 0) ? (
+            <div className="px-3 py-2 text-xs text-gray-400">{emptyText}</div>
+          ) : rows.map((r, i) => (
+            <div key={i} className="px-3 py-1.5 text-xs flex items-center justify-between gap-3">
+              <span className="font-mono text-gray-700 truncate" title={r.label}>{r.label}</span>
+              <span className="text-gray-500 text-right flex-shrink-0 whitespace-nowrap">{r.detail}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function DataPreparationPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -246,21 +344,18 @@ export default function DataPreparationPage() {
   
   // Target selection state
   const [targetColumn, setTargetColumn] = useState('labels_disease_classification');
-  const [trainTestSplit, setTrainTestSplit] = useState(0.35); // 65/35 split matching research framework
-  const [stratifyEnabled, setStratifyEnabled] = useState(true);
   const [targetDistribution, setTargetDistribution] = useState(null);
+  // Tracks optional steps the user has passed by SKIPPING (not just applying),
+  // so their step number still turns green in the sequence.
+  const [passedSteps, setPassedSteps] = useState(() => new Set());
+  const markPassed = (id) => setPassedSteps((prev) => (prev.has(id) ? prev : new Set(prev).add(id)));
   const [availableColumns, setAvailableColumns] = useState([]);
   // Explicitly tracks whether the user has confirmed the Target tab this
   // session (or it was restored from a saved PipelineRun) — targetColumn's
   // own non-null default made the old isTargetComplete check vacuous.
   const [targetConfigConfirmed, setTargetConfigConfirmed] = useState(false);
   const { toast, showToast, dismissToast } = useToast();
-  
-  // Cross-validation configuration — CV runs during training regardless (used for
-  // hyperparameter tuning on top of the held-out test split below), so this is always
-  // active rather than an alternative to the test split.
-  const [cvFolds, setCvFolds] = useState(5); // Default 5-fold CV
-  
+
   // Label type selection (what to predict)
   const [labelType, setLabelType] = useState('labels_disease_classification');
   const currentLabelConfig = LABEL_TYPES[labelType];
@@ -276,6 +371,8 @@ export default function DataPreparationPage() {
   // Preprocessing state (Tab 4 - matches research methodology)
   const [preprocessingResults, setPreprocessingResults] = useState(null);
   const [preprocessingStep, setPreprocessingStep] = useState(null); // 'filtration', 'imputation', 'winsorization', 'standardization', 'complete'
+  const [prepDiffOpen, setPrepDiffOpen] = useState({}); // which step's "What changed" panel is expanded
+  const togglePrepDiff = (key) => setPrepDiffOpen((prev) => ({ ...prev, [key]: !prev[key] }));
   const [filtrationThreshold, setFiltrationThreshold] = useState(0.5); // Remove variables with >50% missing
   const [imputationStrategy, setImputationStrategy] = useState('median'); // 'median', 'mode', 'mean'
   const [winsorLower, setWinsorLower] = useState(0.01); // 1st percentile
@@ -522,43 +619,22 @@ export default function DataPreparationPage() {
     setLoading(true);
     try {
       const validation = await mlAPI.validateDataset(batchId, labelType);
-      
+
       // Transform API response to match UI format
-      const allChecks = [
-        ...(validation.info || []).map(c => ({ ...c, status: 'passed' })),
-        ...(validation.warnings || []).map(c => ({ ...c, status: c.severity === 'error' ? 'error' : 'warning' })),
-        ...(validation.errors || []).map(c => ({ ...c, status: 'error' }))
-      ];
-      
-      const transformedValidation = {
-        status: validation.valid ? (validation.warnings?.length > 0 ? 'warning' : 'passed') : 'error',
-        total_checks: allChecks.length,
-        passed: (validation.info || []).length,
-        warnings: (validation.warnings || []).filter(w => w.severity !== 'error').length,
-        errors: (validation.errors || []).length + (validation.warnings || []).filter(w => w.severity === 'error').length,
-        checks: allChecks.map(check => ({
-          name: check.check || check.name || 'Unknown Check',
-          status: check.status,
-          message: check.message,
-          severity: check.severity || 'info'
-        })),
-        recommendations: validation.recommendations || [],
-        is_valid: validation.valid,
-        summary: validation.summary
-      };
-      
+      const transformedValidation = normalizeValidationReport(validation);
+
       setValidationResults(transformedValidation);
       
       if (transformedValidation.errors > 0) {
-        alert(`Validation completed with ${transformedValidation.errors} error(s). Please review the results.`);
+        showToast('success', `Validation completed with ${transformedValidation.errors} error(s). Please review the results.`);
       } else if (transformedValidation.warnings > 0) {
-        alert(`Validation completed with ${transformedValidation.warnings} warning(s).`);
+        showToast('success', `Validation completed with ${transformedValidation.warnings} warning(s).`);
       } else {
-        alert('✓ All validation checks passed! Dataset is ready for training.');
+        showToast('success', '✓ All validation checks passed! Dataset is ready for training.');
       }
     } catch (error) {
       console.error('Failed to run validation:', error);
-      alert(`Validation failed: ${error.message || 'Unknown error'}`);
+      showToast('warning', `Validation failed: ${error.message || 'Unknown error'}`);
       setValidationResults(null);
     } finally {
       setLoading(false);
@@ -624,7 +700,7 @@ export default function DataPreparationPage() {
       model_names: d.model_names,
       promoted: d.promoted,
     }));
-    alert(`This dataset is frozen.\n\n${d.message}`);
+    showToast('warning', `This dataset is frozen.\n\n${d.message}`);
     return true;
   };
 
@@ -644,7 +720,7 @@ export default function DataPreparationPage() {
     } catch (error) {
       console.error('Fork failed:', error);
       const d = error.response?.data?.detail;
-      alert(`Could not fork this dataset: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
+      showToast('warning', `Could not fork this dataset: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
     } finally {
       setFreezeActionBusy(false);
     }
@@ -663,7 +739,7 @@ export default function DataPreparationPage() {
     } catch (error) {
       console.error('Start-monitoring failed:', error);
       const d = error.response?.data?.detail;
-      alert(`Could not start monitoring: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
+      showToast('warning', `Could not start monitoring: ${(typeof d === 'string' ? d : d?.message) || error.message || 'Unknown error'}`);
     } finally {
       setFreezeActionBusy(false);
     }
@@ -679,10 +755,10 @@ export default function DataPreparationPage() {
       await fetchUnlabeledRecords(selectedBatch.id);
       await fetchLabelingStats(selectedBatch.id);
       
-      alert(`✓ Label "${label}" assigned successfully!`);
+      showToast('success', `✓ Label "${label}" assigned successfully!`);
     } catch (error) {
       console.error('Failed to assign label:', error);
-      if (!handleFrozenError(error)) alert(`Failed to assign label: ${error.message || 'Unknown error'}`);
+      if (!handleFrozenError(error)) showToast('warning', `Failed to assign label: ${error.message || 'Unknown error'}`);
     } finally {
       setLabelingInProgress(false);
     }
@@ -691,11 +767,11 @@ export default function DataPreparationPage() {
   // Bulk assign labels to selected records
   const bulkAssignLabels = async () => {
     if (selectedRecords.length === 0) {
-      alert('Please select at least one record');
+      showToast('warning', 'Please select at least one record');
       return;
     }
     if (!selectedLabel) {
-      alert('Please select a label');
+      showToast('warning', 'Please select a label');
       return;
     }
 
@@ -707,12 +783,12 @@ export default function DataPreparationPage() {
       await fetchUnlabeledRecords(selectedBatch.id);
       await fetchLabelingStats(selectedBatch.id);
       
-      alert(`✓ Successfully labeled ${selectedRecords.length} records as "${selectedLabel}"!`);
+      showToast('success', `✓ Successfully labeled ${selectedRecords.length} records as "${selectedLabel}"!`);
       setSelectedRecords([]);
       setSelectedLabel('');
     } catch (error) {
       console.error('Failed to bulk assign labels:', error);
-      if (!handleFrozenError(error)) alert(`Failed to assign labels: ${error.message || 'Unknown error'}`);
+      if (!handleFrozenError(error)) showToast('warning', `Failed to assign labels: ${error.message || 'Unknown error'}`);
     } finally {
       setLabelingInProgress(false);
     }
@@ -760,13 +836,7 @@ export default function DataPreparationPage() {
       await fetchUnlabeledRecords(selectedBatch.id);
       await fetchLabelingStats(selectedBatch.id);
       
-      alert(
-        `Auto-Labeling Complete!\n\n` +
-        `Total records: ${result.total_records}\n` +
-        `Labeled: ${result.labeled_count}\n` +
-        `Skipped (no ${sourceColumn}): ${result.skipped_count}\n` +
-        `Errors: ${result.error_count}`
-      );
+      showToast('success', `Auto-labeling complete — ${result.labeled_count} labeled, ${result.skipped_count} skipped, ${result.error_count} error(s).`);
     } catch (error) {
       console.error('Auto-labeling failed:', error);
 
@@ -792,7 +862,7 @@ export default function DataPreparationPage() {
         errorMessage = `Auto-labeling failed: ${errorMessage}\n\nMake sure your data has '${sourceColumn}' field with valid values.`;
       }
       
-      alert(errorMessage);
+      showToast('warning', errorMessage);
     } finally {
       setLabelingInProgress(false);
     }
@@ -855,8 +925,6 @@ export default function DataPreparationPage() {
             setTargetColumn(run.target_config.target_column);
             setLabelType(run.target_config.target_column);
           }
-          if (typeof run.target_config.train_test_split === 'number') setTrainTestSplit(run.target_config.train_test_split);
-          if (typeof run.target_config.stratify_enabled === 'boolean') setStratifyEnabled(run.target_config.stratify_enabled);
           setTargetConfigConfirmed(true);
         }
         if (run.feature_engineering_summary) {
@@ -870,7 +938,7 @@ export default function DataPreparationPage() {
           setFinalFeatures(run.feature_selection_summary.final_features);
         }
         if (run.validation_summary) {
-          setValidationResults(run.validation_summary);
+          setValidationResults(normalizeValidationReport(run.validation_summary));
         }
       })
       .catch((err) => {
@@ -917,7 +985,48 @@ export default function DataPreparationPage() {
   const isPreprocessingComplete = preprocessingStep === 'complete' || allPreprocessingStepsManuallyDone;
   const isFeaturesComplete = featureEngineeringResults !== null;
   const isValidationComplete = validationResults && validationResults.errors === 0;
-  
+
+  // Derived data for the Summary tab's pipeline + scores
+  const summaryFeaturesDone = isFeaturesComplete || passedSteps.has('features');
+  const summarySelectionDone = finalFeatures.length > 0 || passedSteps.has('feature-selection');
+  const summarySteps = [
+    { key: 'upload', n: 1, label: 'Dataset', tab: 'upload', done: isUploadComplete,
+      detail: selectedBatch?.name || '—' },
+    { key: 'labeling', n: 2, label: 'Labeling', tab: 'labeling', done: Boolean(isLabelingComplete),
+      detail: `${labelingProgress}% labeled` },
+    { key: 'target', n: 3, label: 'Target', tab: 'target', done: Boolean(isTargetComplete),
+      detail: isTargetComplete ? (targetColumn || 'Set') : 'Not set' },
+    { key: 'preprocessing', n: 4, label: 'Preprocessing', tab: 'preprocessing', done: Boolean(isPreprocessingComplete),
+      detail: [filtrationReport && 'Filter', imputationReport && 'Impute', winsorizeReport && 'Winsor', standardizationReport && 'Scale'].filter(Boolean).join(' · ') || 'Not run' },
+    { key: 'features', n: 5, label: 'Features', tab: 'features', done: Boolean(summaryFeaturesDone),
+      detail: selectedFeatures.length > 0 ? `${selectedFeatures.length} engineered` : 'Skipped' },
+    { key: 'feature-selection', n: 6, label: 'Selection', tab: 'feature-selection', done: Boolean(summarySelectionDone),
+      detail: finalFeatures.length > 0 ? `${finalFeatures.length} selected` : 'Skipped' },
+    { key: 'validation', n: 7, label: 'Validation', tab: 'validation', done: Boolean(isValidationComplete),
+      detail: validationResults ? `${validationResults.passed}/${validationResults.total_checks} passed` : 'Not run' },
+    { key: 'ready', n: 8, label: 'Ready', tab: null, done: Boolean(isReadyForTraining),
+      detail: isReadyForTraining ? 'Ready' : 'Pending' },
+  ];
+  const summaryDoneCount = summarySteps.filter((s) => s.done).length;
+  const summaryQualityScore = validationResults && validationResults.total_checks > 0
+    ? Math.round((validationResults.passed / validationResults.total_checks) * 100)
+    : null;
+
+  // What still blocks "Proceed to Training" — mirrors isReadyForTraining exactly,
+  // so the Summary can tell the researcher the one thing to do next (most often: run validation).
+  const trainingBlockers = [];
+  if (!targetColumn) {
+    trainingBlockers.push({ label: 'Choose a target variable', tab: 'target' });
+  }
+  if (!(parseFloat(labelingProgress) >= 80)) {
+    trainingBlockers.push({ label: `Label at least 80% of rows (now ${labelingProgress}%)`, tab: 'labeling' });
+  }
+  if (!validationResults) {
+    trainingBlockers.push({ label: 'Run validation', tab: 'validation' });
+  } else if (validationResults.errors > 0) {
+    trainingBlockers.push({ label: `Resolve ${validationResults.errors} validation error${validationResults.errors === 1 ? '' : 's'}`, tab: 'validation' });
+  }
+
   // Save configuration
   const saveConfiguration = async () => {
     // If in preprocessing flow, persist the session to the database
@@ -930,20 +1039,20 @@ export default function DataPreparationPage() {
         );
         sessionStorage.setItem('current_batch_id', result.batch_id);
         sessionStorage.setItem('current_target_column', labelType);
-        alert('Draft saved. Your preprocessed dataset is now available in Training Jobs.');
+        showToast('success', 'Draft saved. Your preprocessed dataset is now available in Training Jobs.');
       } catch (error) {
         // If already saved, that's fine — just inform the user
         if (error?.response?.status === 409 || error?.message?.includes('already')) {
-          alert('This dataset was already saved. It is available in Training Jobs.');
+          showToast('success', 'This dataset was already saved. It is available in Training Jobs.');
         } else {
-          alert(`Failed to save draft: ${error.message}`);
+          showToast('warning', `Failed to save draft: ${error.message}`);
         }
       } finally {
         setLoading(false);
       }
     } else {
       // Non-preprocessing flow: config is held locally, no backend save needed
-      alert('Configuration saved locally. Click "Proceed to Training" to start training.');
+      showToast('success', 'Configuration saved locally. Click "Proceed to Training" to start training.');
     }
   };
   
@@ -973,9 +1082,6 @@ export default function DataPreparationPage() {
             dataset_id: result.batch_id,
             target_column: labelType,
             selected_features: finalFeatures.length > 0 ? finalFeatures : selectedFeatures,
-            train_test_split: trainTestSplit,
-            stratify: stratifyEnabled,
-            cv_folds: cvFolds,
             scaling_method: scalingMethod,
             feature_config: featureConfig,
             feature_engineering_config: featureEngineeringConfig,
@@ -993,9 +1099,6 @@ export default function DataPreparationPage() {
             dataset_id: selectedBatch.id,
             target_column: labelType,
             selected_features: finalFeatures.length > 0 ? finalFeatures : selectedFeatures,
-            train_test_split: trainTestSplit,
-            stratify: stratifyEnabled,
-            cv_folds: cvFolds,
             scaling_method: scalingMethod,
             feature_config: featureConfig,
             feature_engineering_config: featureEngineeringConfig,
@@ -1005,7 +1108,7 @@ export default function DataPreparationPage() {
       }
     } catch (error) {
       console.error('Failed to proceed to training:', error);
-      alert(`Failed to proceed: ${error.message}`);
+      showToast('warning', `Failed to proceed: ${error.message}`);
     } finally {
       setLoading(false);
     }
@@ -1014,7 +1117,7 @@ export default function DataPreparationPage() {
   // Apply feature engineering
   const applyFeatureEngineering = async () => {
     if (!selectedBatch) {
-      alert('Please select a batch first');
+      showToast('warning', 'Please select a batch first');
       return;
     }
 
@@ -1052,26 +1155,27 @@ export default function DataPreparationPage() {
           console.warn('[Feature Engineering] Skipped features:', response.skipped_features);
         }
 
-        alert(message);
+        showToast('success', message);
       } else {
         throw new Error(response.message || 'Feature engineering failed');
       }
 
     } catch (error) {
       console.error('[Feature Engineering] Error:', error);
-      alert(`Feature Engineering Failed:\n${error.response?.data?.detail || error.message}`);
+      showToast('warning', `Feature Engineering Failed:\n${error.response?.data?.detail || error.message}`);
     } finally {
       setLoading(false);
     }
   };
   
-  // Fetch target distribution
+  // Fetch target distribution for the actually-selected target (labelType),
+  // which is what this tab trains on — not targetColumn, which can drift.
   const fetchTargetDistribution = async () => {
-    if (!selectedBatch?.id || !targetColumn) return;
-    
+    if (!selectedBatch?.id || !labelType) return;
+
     try {
       const result = await mlAPI.getTargetDistribution(selectedBatch.id, labelType);
-      setTargetDistribution(result.distribution);
+      setTargetDistribution(result.distribution || {});
     } catch (error) {
       console.error('Failed to fetch target distribution:', error);
       setTargetDistribution({});
@@ -1097,13 +1201,24 @@ export default function DataPreparationPage() {
     }
   };
   
-  // Fetch target distribution when batch or target column changes
+  // Fetch target distribution when batch or selected target changes
   useEffect(() => {
-    if (selectedBatch && targetColumn) {
+    if (selectedBatch && labelType) {
       fetchTargetDistribution();
     }
-  }, [selectedBatch?.id, targetColumn]);
-  
+  }, [selectedBatch?.id, labelType]);
+
+  // Moving beyond an optional step counts as "passed" (whether skipped or applied),
+  // so its number turns green in the sequence.
+  useEffect(() => {
+    if (activeTab === 'feature-selection') {
+      markPassed('features');
+    } else if (activeTab === 'validation' || activeTab === 'summary') {
+      markPassed('features');
+      markPassed('feature-selection');
+    }
+  }, [activeTab]);
+
   // Fetch available columns when batch is selected
   useEffect(() => {
     if (selectedBatch) {
@@ -1139,13 +1254,13 @@ export default function DataPreparationPage() {
   return (
     <DashboardLayout>
       <Toast toast={toast} onDismiss={dismissToast} />
-      <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.75 }}>
+      <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.78 }}>
 
         {/* QUEUE VIEW: Show dataset list with ML prep status */}
         {viewMode === 'queue' && (
           <>
             {/* Header */}
-            <div className="bg-white/60 backdrop-blur-sm border-b border-white/40">
+            <div className="border-b border-gray-200">
               <div className="px-6 py-5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -1240,7 +1355,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Dataset Table (S3/MinIO style) */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/60 rounded-lg overflow-hidden shadow-sm">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-lg overflow-hidden shadow-sm">
                   {batchesLoading ? (
                     <div className="text-center py-12">
                       <RefreshCw className="w-8 h-8 text-purple-primary animate-spin mx-auto mb-2" />
@@ -1301,25 +1416,25 @@ export default function DataPreparationPage() {
                         <table className="w-full">
                           <thead className="bg-gray-50 border-b border-gray-200">
                             <tr>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Dataset Name
                               </th>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Type
                               </th>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Records
                               </th>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Owner
                               </th>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Uploaded
                               </th>
-                              <th className="px-4 py-3 text-left text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-left text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Status
                               </th>
-                              <th className="px-4 py-3 text-right text-xs font-semibold text-gray-600 uppercase tracking-wider">
+                              <th className="px-4 py-3.5 text-right text-xs font-bold text-gray-700 uppercase tracking-wider">
                                 Actions
                               </th>
                             </tr>
@@ -1476,7 +1591,7 @@ export default function DataPreparationPage() {
         {viewMode === 'workflow' && (
           <>
         {/* Header */}
-        <div className="bg-white/60 backdrop-blur-sm border-b border-white/40">
+        <div className="border-b border-gray-200">
           <div className="px-6 py-5">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
@@ -1703,9 +1818,9 @@ export default function DataPreparationPage() {
               >
                 <div className="flex items-center gap-2">
                   <span className={`text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold transition-all ${
-                    isFeaturesComplete ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700'
+                    (isFeaturesComplete || passedSteps.has('features')) ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700'
                   }`}>
-                    {isFeaturesComplete ? '5' : '5'}
+                    5
                   </span>
                   <Zap className="w-4 h-4" />
                   Features
@@ -1728,9 +1843,9 @@ export default function DataPreparationPage() {
               >
                 <div className="flex items-center gap-2">
                   <span className={`text-xs w-5 h-5 rounded-full flex items-center justify-center font-bold transition-all ${
-                    finalFeatures.length > 0 ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700'
+                    (finalFeatures.length > 0 || passedSteps.has('feature-selection')) ? 'bg-green-600 text-white' : 'bg-gray-200 text-gray-700'
                   }`}>
-                    {finalFeatures.length > 0 ? '6' : '6'}
+                    6
                   </span>
                   <Filter className="w-4 h-4" />
                   Feature Selection
@@ -1800,7 +1915,7 @@ export default function DataPreparationPage() {
             {activeTab === 'upload' && (
               <div className="space-y-6">
                 {/* Existing Batches */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl overflow-hidden">
                   <div className="px-5 py-4 border-b border-white/40 bg-white/60">
                     <h3 className="font-syne text-base font-bold text-black-text">Existing Datasets</h3>
                   </div>
@@ -1916,20 +2031,48 @@ export default function DataPreparationPage() {
                 }}
                 onBack={() => setViewMode('queue')}
               />
-              {isLabelingComplete && (
-                <div className="flex items-center justify-between p-4 bg-green-50 border-2 border-green-200 rounded-lg">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle className="w-5 h-5 text-green-600" />
-                    <span className="text-sm font-semibold text-green-900">Labeling complete!</span>
+              {(() => {
+                const total = labelingStats?.total_records || 0;
+                const labeled = labelingStats?.labeled_records || 0;
+                const pct = Math.round(labelingStats?.labeling_progress || 0);
+                const hasAny = labeled > 0;
+                const strong = pct >= 80;
+                return (
+                  <div className={`flex items-center justify-between gap-4 p-4 rounded-lg border-2 ${
+                    strong ? 'bg-green-50 border-green-200' : hasAny ? 'bg-amber-50 border-amber-200' : 'bg-gray-50 border-gray-200'
+                  }`}>
+                    <div className="flex items-start gap-2 min-w-0">
+                      {strong
+                        ? <CheckCircle className="w-5 h-5 text-green-600 flex-shrink-0 mt-0.5" />
+                        : <AlertCircle className={`w-5 h-5 flex-shrink-0 mt-0.5 ${hasAny ? 'text-amber-600' : 'text-gray-400'}`} />}
+                      <div className="min-w-0">
+                        <p className={`text-sm font-semibold ${strong ? 'text-green-900' : hasAny ? 'text-amber-900' : 'text-gray-700'}`}>
+                          {strong ? 'Labeling complete' : hasAny ? `${labeled} of ${total} rows labeled (${pct}%)` : 'No rows labeled yet'}
+                        </p>
+                        {!strong && hasAny && (
+                          <p className="text-xs text-amber-700 mt-0.5">
+                            The {total - labeled} rows without an outcome can&apos;t be labeled — they&apos;ll be excluded from training (the model predicts those later). You can still continue.
+                          </p>
+                        )}
+                        {!hasAny && (
+                          <p className="text-xs text-gray-500 mt-0.5">Apply a labeling rule to at least some rows before continuing.</p>
+                        )}
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setActiveTab('target')}
+                      disabled={!hasAny}
+                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-all flex-shrink-0 ${
+                        !hasAny ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                          : strong ? 'bg-green-600 text-white hover:bg-green-700'
+                          : 'bg-purple-600 text-white hover:bg-purple-700'
+                      }`}
+                    >
+                      Next: Target Selection →
+                    </button>
                   </div>
-                  <button
-                    onClick={() => setActiveTab('target')}
-                    className="px-4 py-2 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-sm font-medium"
-                  >
-                    Next: Target Selection →
-                  </button>
-                </div>
-              )}
+                );
+              })()}
               <CommentThread artifactType="labeling_ruleset" artifactId={selectedBatch.id} label="Labeling Rules" />
               </div>
             )}
@@ -1968,7 +2111,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Auto-Selected Target (Read-Only) */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="text-xs w-5 h-5 rounded-full bg-purple-dim text-purple-primary font-bold flex items-center justify-center flex-shrink-0">1</span>
                     <h3 className="font-syne text-lg font-bold text-black-text">What to Predict</h3>
@@ -2074,7 +2217,7 @@ export default function DataPreparationPage() {
                 {/* How We'll Evaluate It — both the held-out test split and cross-validation
                     run together, not as alternatives: CV happens inside training regardless
                     (hyperparameter tuning), so both are shown as always-active settings. */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <div className="flex items-center gap-2 mb-1">
                     <span className="text-xs w-5 h-5 rounded-full bg-purple-dim text-purple-primary font-bold flex items-center justify-center flex-shrink-0">2</span>
                     <h3 className="font-syne text-lg font-bold text-black-text">How We'll Evaluate It</h3>
@@ -2094,169 +2237,13 @@ export default function DataPreparationPage() {
                     </div>
                   </div>
                   <p className="text-xs text-gray-muted mb-5 ml-7">
-                    These aren't alternatives — both are always used together for a reliable result.
+                    A held-out test split and cross-validation are always used together for a reliable result.
                   </p>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    {/* Held-Out Test Split */}
-                    <div className="p-4 bg-purple-50 border border-purple-200 rounded-lg space-y-4">
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <CheckCircle className="w-4 h-4 text-purple-600" />
-                          <span className="text-sm font-semibold text-purple-900">Held-Out Test Split</span>
-                        </div>
-                        <p className="text-xs text-purple-700">
-                          Matches your study design: <strong>65% Training (n≈67), 35% Testing (n≈37)</strong>
-                        </p>
-                      </div>
-
-                      <div>
-                        <label className="block text-sm font-medium text-gray-700 mb-2">
-                          Test Size: {(trainTestSplit * 100).toFixed(0)}%
-                        </label>
-                        <input
-                          type="range"
-                          min="0.2"
-                          max="0.4"
-                          step="0.05"
-                          value={trainTestSplit}
-                          onChange={(e) => setTrainTestSplit(parseFloat(e.target.value))}
-                          className="w-full"
-                        />
-                        <div className="flex justify-between text-xs text-gray-600 mt-1">
-                          <span>{((1 - trainTestSplit) * 100).toFixed(0)}% Train</span>
-                          <span>{(trainTestSplit * 100).toFixed(0)}% Test</span>
-                        </div>
-                        {targetDistribution && (
-                          <div className="mt-2 text-xs text-gray-600">
-                            <span>Approx. </span>
-                            <strong>{Math.floor(Object.values(targetDistribution).reduce((a, b) => a + b, 0) * (1 - trainTestSplit))}</strong>
-                            <span> train, </span>
-                            <strong>{Math.ceil(Object.values(targetDistribution).reduce((a, b) => a + b, 0) * trainTestSplit)}</strong>
-                            <span> test samples</span>
-                          </div>
-                        )}
-                      </div>
-
-                      <label className="flex items-start gap-3 cursor-pointer pt-2 border-t border-purple-200">
-                        <input
-                          type="checkbox"
-                          checked={stratifyEnabled}
-                          onChange={(e) => setStratifyEnabled(e.target.checked)}
-                          className="w-4 h-4 text-purple-primary rounded focus:ring-purple-primary mt-0.5"
-                        />
-                        <div className="flex-1">
-                          <span className="text-sm font-medium text-gray-900">
-                            Stratify split (Recommended)
-                          </span>
-                          <p className="text-xs text-gray-600 mt-1">
-                            Maintains class balance in both train and test sets
-                          </p>
-                        </div>
-                      </label>
-                    </div>
-
-                    {/* Cross-Validation (used during training) */}
-                    <div className="p-4 bg-green-50 border border-green-200 rounded-lg space-y-4">
-                      <div>
-                        <div className="flex items-center gap-2 mb-1">
-                          <CheckCircle className="w-4 h-4 text-green-600" />
-                          <span className="text-sm font-semibold text-green-900">Cross-Validation</span>
-                          <span className="px-1.5 py-0.5 bg-green-600 text-white text-[10px] font-bold rounded">ALWAYS ON</span>
-                        </div>
-                        <p className="text-xs text-green-700">
-                          Runs automatically inside model training for more reliable results on a small dataset — this just controls how many folds.
-                        </p>
-                      </div>
-
-                      <div>
-                        <div className="flex items-center justify-between mb-2">
-                          <label className="block text-sm font-medium text-gray-700">
-                            Number of Folds: {cvFolds}
-                          </label>
-                          {targetDistribution && (
-                            <span className="text-xs text-gray-500">
-                              ~{Math.floor(Object.values(targetDistribution).reduce((a, b) => a + b, 0) / cvFolds)} samples/fold
-                            </span>
-                          )}
-                        </div>
-                        <input
-                          type="range"
-                          min="3"
-                          max="10"
-                          step="1"
-                          value={cvFolds}
-                          onChange={(e) => setCvFolds(parseInt(e.target.value))}
-                          className="w-full"
-                        />
-                        <div className="flex justify-between text-xs text-gray-600 mt-1">
-                          <span>3 folds (fast)</span>
-                          <span>10 folds (thorough)</span>
-                        </div>
-                      </div>
-
-                      {/* Fold Recommendations */}
-                      <div className="grid grid-cols-3 gap-2">
-                        <button
-                          onClick={() => setCvFolds(5)}
-                          className={`p-2 text-xs border rounded transition-all ${
-                            cvFolds === 5
-                              ? 'border-green-600 bg-green-50 text-green-900 font-semibold'
-                              : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
-                          }`}
-                        >
-                          5-Fold
-                          <div className="text-[10px] text-gray-500 mt-0.5">Standard</div>
-                        </button>
-                        <button
-                          onClick={() => setCvFolds(10)}
-                          className={`p-2 text-xs border rounded transition-all ${
-                            cvFolds === 10
-                              ? 'border-green-600 bg-green-50 text-green-900 font-semibold'
-                              : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
-                          }`}
-                        >
-                          10-Fold
-                          <div className="text-[10px] text-gray-500 mt-0.5">Thorough</div>
-                        </button>
-                        <button
-                          onClick={() => targetDistribution && setCvFolds(Object.values(targetDistribution).reduce((a, b) => a + b, 0))}
-                          className={`p-2 text-xs border rounded transition-all ${
-                            targetDistribution && cvFolds === Object.values(targetDistribution).reduce((a, b) => a + b, 0)
-                              ? 'border-green-600 bg-green-50 text-green-900 font-semibold'
-                              : 'border-gray-200 bg-white text-gray-700 hover:border-gray-300'
-                          }`}
-                          disabled={!targetDistribution}
-                        >
-                          LOOCV
-                          <div className="text-[10px] text-gray-500 mt-0.5">Leave-One-Out</div>
-                        </button>
-                      </div>
-
-                      {/* Warning for too many/few folds */}
-                      {targetDistribution && (() => {
-                        const minClassSize = Math.min(...Object.values(targetDistribution));
-                        const samplesPerClass = minClassSize / cvFolds;
-
-                        if (samplesPerClass < 2) {
-                          return (
-                            <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-2">
-                              <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                              <div className="text-xs text-amber-700">
-                                <strong>Too many folds:</strong> Some folds may have &lt;2 samples per class. Consider {Math.max(3, Math.floor(minClassSize / 2))} folds instead.
-                              </div>
-                            </div>
-                          );
-                        }
-                        return (
-                          <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-start gap-2">
-                            <CheckCircle className="w-4 h-4 text-blue-600 flex-shrink-0 mt-0.5" />
-                            <p className="text-xs text-blue-700">
-                              <strong>Stratified:</strong> each fold maintains class balance for fair evaluation.
-                            </p>
-                          </div>
-                        );
-                      })()}
+                  <div className="p-4 rounded-xl bg-gray-50 border border-gray-150 flex items-start gap-3">
+                    <HelpCircle className="w-4 h-4 text-purple-primary flex-shrink-0 mt-0.5" />
+                    <div className="text-sm text-gray-600">
+                      The <span className="font-medium text-black-text">train/test split</span> and <span className="font-medium text-black-text">cross-validation folds</span> are chosen when you train this dataset, on the Training screen — so every model is evaluated the same way. Here you just pick what to predict.
                     </div>
                   </div>
 
@@ -2270,19 +2257,16 @@ export default function DataPreparationPage() {
                       <div className="flex items-center gap-2">
                         <CheckCircle className="w-5 h-5 text-green-600" />
                         <span className="text-sm font-semibold text-green-900">
-                          {targetDistribution && Object.keys(targetDistribution).length > 0
-                            ? `${((1 - trainTestSplit) * 100).toFixed(0)}/${(trainTestSplit * 100).toFixed(0)} split + ${cvFolds}-fold CV configured!`
-                            : `Target column "${targetColumn}" confirmed — proceed when ready`}
+                          {`Target "${targetColumn}" confirmed — proceed when ready`}
                         </span>
                       </div>
                       <button
                         onClick={() => {
                           setTargetConfigConfirmed(true);
                           if (selectedBatch?.id) {
+                            // Split/CV are decided at training time, so prep only persists the target choice.
                             pipelineRunAPI.setTargetConfig(selectedBatch.id, {
                               target_column: targetColumn,
-                              train_test_split: trainTestSplit,
-                              stratify_enabled: stratifyEnabled,
                             }).catch((err) => console.error('[DataPreparation] Failed to save target config:', err));
                           }
                           setActiveTab('preprocessing');
@@ -2317,7 +2301,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Run Complete Pipeline (Quick Action) */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl overflow-hidden">
                   <div className="px-5 py-4 border-b border-white/40 bg-white/60">
                     <h3 className="font-syne text-base font-bold text-black-text flex items-center gap-2">
                       <Sparkles className="w-5 h-5 text-purple-primary" />
@@ -2403,17 +2387,17 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Individual Step Controls */}
-                <div className="grid grid-cols-2 gap-4">
+                <div className="grid grid-cols-2 gap-4 auto-rows-fr items-stretch">
                   {/* Step 1: Variable Filtration */}
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl overflow-hidden">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-xl overflow-hidden flex flex-col h-full">
                     <div className="px-4 py-3 border-b border-white/40 bg-white/60">
                       <h4 className="text-sm font-bold text-black-text flex items-center gap-2">
                         <span className="w-6 h-6 rounded-full bg-purple-100 text-purple-primary flex items-center justify-center text-xs font-bold">1</span>
                         Variable Filtration
                       </h4>
                     </div>
-                    <div className="p-4 space-y-3">
-                      <p className="text-xs text-gray-600">Remove variables with excessive missing data (research standard: &gt;50%).</p>
+                    <div className="p-4 flex flex-col flex-1 gap-3">
+                      <p className="text-xs text-gray-600 min-h-[2.5rem]">Remove variables with excessive missing data (research standard: &gt;50%).</p>
                       <div>
                         <label className="block text-xs font-medium text-gray-700 mb-1">Missing Data Threshold</label>
                         <div className="flex items-center gap-2">
@@ -2447,29 +2431,41 @@ export default function DataPreparationPage() {
                           }
                         }}
                         disabled={preprocessingInProgress}
-                        className="w-full px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
+                        className="w-full mt-auto px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
                       >
                         Run Filtration
                       </button>
                       {filtrationReport && (
-                        <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
-                          <div className="font-semibold text-green-900">Removed: {filtrationReport.removed_columns?.length || 0} columns</div>
-                          <div className="text-green-700">Kept: {filtrationReport.kept_columns?.length || 0} columns</div>
+                        <div>
+                          <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
+                            <div className="font-semibold text-green-900">Removed: {filtrationReport.removed_columns?.length || 0} columns</div>
+                            <div className="text-green-700">Kept: {filtrationReport.kept_columns?.length || 0} columns</div>
+                          </div>
+                          <PrepWhatChanged
+                            open={prepDiffOpen.filtration}
+                            onToggle={() => togglePrepDiff('filtration')}
+                            count={filtrationReport.removed_columns?.length || 0}
+                            rows={(filtrationReport.removed_columns || []).map((c) => ({
+                              label: c,
+                              detail: `${fmtPrepNum(filtrationReport.removal_details?.[c]?.missing_percentage)}% missing → removed`,
+                            }))}
+                            emptyText="No columns exceeded the missing-data threshold — all kept."
+                          />
                         </div>
                       )}
                     </div>
                   </div>
 
                   {/* Step 2: Imputation */}
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl overflow-hidden">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-xl overflow-hidden flex flex-col h-full">
                     <div className="px-4 py-3 border-b border-white/40 bg-white/60">
                       <h4 className="text-sm font-bold text-black-text flex items-center gap-2">
                         <span className="w-6 h-6 rounded-full bg-purple-100 text-purple-primary flex items-center justify-center text-xs font-bold">2</span>
                         Imputation
                       </h4>
                     </div>
-                    <div className="p-4 space-y-3">
-                      <p className="text-xs text-gray-600">Fill remaining missing values (research standard: median for numeric, mode for categorical).</p>
+                    <div className="p-4 flex flex-col flex-1 gap-3">
+                      <p className="text-xs text-gray-600 min-h-[2.5rem]">Fill remaining missing values (research standard: median for numeric, mode for categorical).</p>
                       <div>
                         <label className="block text-xs font-medium text-gray-700 mb-1">Strategy</label>
                         <select
@@ -2500,29 +2496,46 @@ export default function DataPreparationPage() {
                           }
                         }}
                         disabled={preprocessingInProgress}
-                        className="w-full px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
+                        className="w-full mt-auto px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
                       >
                         Run Imputation
                       </button>
-                      {imputationReport && (
-                        <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
-                          <div className="font-semibold text-green-900">Strategy: {imputationStrategy}</div>
-                          <div className="text-green-700">Missing values filled</div>
-                        </div>
-                      )}
+                      {imputationReport && (() => {
+                        const perf = imputationReport.imputation_performed || {};
+                        const changed = Object.entries(perf).filter(([, v]) => (v?.missing_before || 0) > 0);
+                        const totalFilled = changed.reduce((s, [, v]) => s + ((v.missing_before || 0) - (v.missing_after || 0)), 0);
+                        return (
+                          <div>
+                            <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
+                              <div className="font-semibold text-green-900">Strategy: {imputationStrategy}</div>
+                              <div className="text-green-700">{totalFilled} missing value{totalFilled === 1 ? '' : 's'} filled across {changed.length} column{changed.length === 1 ? '' : 's'}</div>
+                            </div>
+                            <PrepWhatChanged
+                              open={prepDiffOpen.imputation}
+                              onToggle={() => togglePrepDiff('imputation')}
+                              count={changed.length}
+                              rows={changed.map(([c, v]) => ({
+                                label: c,
+                                detail: `${v.missing_before} → ${v.missing_after} missing · ${v.imputed_count ?? ((v.missing_before || 0) - (v.missing_after || 0))} filled (${v.strategy || imputationStrategy})`,
+                              }))}
+                              emptyText="No missing values needed filling."
+                            />
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
                   {/* Step 3: Winsorization */}
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl overflow-hidden">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-xl overflow-hidden flex flex-col h-full">
                     <div className="px-4 py-3 border-b border-white/40 bg-white/60">
                       <h4 className="text-sm font-bold text-black-text flex items-center gap-2">
                         <span className="w-6 h-6 rounded-full bg-purple-100 text-purple-primary flex items-center justify-center text-xs font-bold">3</span>
                         Winsorization
                       </h4>
                     </div>
-                    <div className="p-4 space-y-3">
-                      <p className="text-xs text-gray-600">Cap outliers at percentiles (research standard: 1st & 99th). Preserves sample size.</p>
+                    <div className="p-4 flex flex-col flex-1 gap-3">
+                      <p className="text-xs text-gray-600 min-h-[2.5rem]">Cap outliers at percentiles (research standard: 1st & 99th). Preserves sample size.</p>
                       <div className="space-y-2">
                         <div>
                           <label className="block text-xs font-medium text-gray-700 mb-1">Lower Percentile</label>
@@ -2573,29 +2586,46 @@ export default function DataPreparationPage() {
                           }
                         }}
                         disabled={preprocessingInProgress}
-                        className="w-full px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
+                        className="w-full mt-auto px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
                       >
                         Run Winsorization
                       </button>
-                      {winsorizeReport && (
-                        <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
-                          <div className="font-semibold text-green-900">Capped: {winsorizeReport.total_capped_values || 0} values</div>
-                          <div className="text-green-700">Rows preserved: 100%</div>
-                        </div>
-                      )}
+                      {winsorizeReport && (() => {
+                        const cap = winsorizeReport.values_capped || {};
+                        const capped = Object.entries(cap);
+                        const totalCapped = winsorizeReport.total_values_capped ?? capped.reduce((s, [, v]) => s + (v.total_capped || 0), 0);
+                        return (
+                          <div>
+                            <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
+                              <div className="font-semibold text-green-900">Capped: {totalCapped} value{totalCapped === 1 ? '' : 's'} across {capped.length} column{capped.length === 1 ? '' : 's'}</div>
+                              <div className="text-green-700">Rows preserved: 100%</div>
+                            </div>
+                            <PrepWhatChanged
+                              open={prepDiffOpen.winsorization}
+                              onToggle={() => togglePrepDiff('winsorization')}
+                              count={capped.length}
+                              rows={capped.map(([c, v]) => ({
+                                label: c,
+                                detail: `${v.total_capped} capped (${fmtPrepNum(v.percentage_capped)}%) · [${fmtPrepNum(v.lower_bound)}, ${fmtPrepNum(v.upper_bound)}]`,
+                              }))}
+                              emptyText="No values fell outside the percentile bounds."
+                            />
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
 
                   {/* Step 4: Standardization */}
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl overflow-hidden">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-xl overflow-hidden flex flex-col h-full">
                     <div className="px-4 py-3 border-b border-white/40 bg-white/60">
                       <h4 className="text-sm font-bold text-black-text flex items-center gap-2">
                         <span className="w-6 h-6 rounded-full bg-purple-100 text-purple-primary flex items-center justify-center text-xs font-bold">4</span>
                         Standardization
                       </h4>
                     </div>
-                    <div className="p-4 space-y-3">
-                      <p className="text-xs text-gray-600">Scale features to common range (research standard: Z-score normalization).</p>
+                    <div className="p-4 flex flex-col flex-1 gap-3">
+                      <p className="text-xs text-gray-600 min-h-[2.5rem]">Scale features to common range (research standard: Z-score normalization).</p>
                       <div>
                         <label className="block text-xs font-medium text-gray-700 mb-1">Method</label>
                         <select
@@ -2626,16 +2656,32 @@ export default function DataPreparationPage() {
                           }
                         }}
                         disabled={preprocessingInProgress}
-                        className="w-full px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
+                        className="w-full mt-auto px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-600 disabled:opacity-50 transition-all text-xs font-medium"
                       >
                         Run Standardization
                       </button>
-                      {standardizationReport && (
-                        <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
-                          <div className="font-semibold text-green-900">Method: {standardizationMethod}</div>
-                          <div className="text-green-700">Features scaled</div>
-                        </div>
-                      )}
+                      {standardizationReport && (() => {
+                        const perf = standardizationReport.normalization_performed || {};
+                        const cols = Object.entries(perf);
+                        return (
+                          <div>
+                            <div className="p-2 bg-green-50 border border-green-200 rounded text-xs">
+                              <div className="font-semibold text-green-900">Method: {standardizationMethod}</div>
+                              <div className="text-green-700">{cols.length} feature{cols.length === 1 ? '' : 's'} scaled</div>
+                            </div>
+                            <PrepWhatChanged
+                              open={prepDiffOpen.standardization}
+                              onToggle={() => togglePrepDiff('standardization')}
+                              count={cols.length}
+                              rows={cols.map(([c, v]) => ({
+                                label: c,
+                                detail: `mean ${fmtPrepNum(v.original_stats?.mean)}→${fmtPrepNum(v.normalized_stats?.mean)} · std ${fmtPrepNum(v.original_stats?.std)}→${fmtPrepNum(v.normalized_stats?.std)}`,
+                              }))}
+                              emptyText="No numeric columns were scaled."
+                            />
+                          </div>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -2725,7 +2771,7 @@ export default function DataPreparationPage() {
                 )}
 
                 {/* ── Feature Engineering Configuration ───────────────────── */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <h3 className="font-syne text-lg font-bold text-black-text mb-1">Feature Engineering</h3>
                   <p className="text-sm text-gray-muted mb-6">
                     Select features to derive. Each entry shows its formula, required source columns, and disease scope.
@@ -3192,7 +3238,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Selection Mode Chooser */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <h3 className="font-syne text-lg font-bold text-black-text mb-4">Selection Strategy</h3>
                   <div className="grid grid-cols-3 gap-3">
                     <button
@@ -3268,7 +3314,7 @@ export default function DataPreparationPage() {
                 </div>
 
                 {/* Correlation Detection */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <div className="flex items-center gap-2 mb-4">
                     <h3 className="font-syne text-lg font-bold text-black-text">Correlation Detection</h3>
                     <div className="relative group">
@@ -3360,7 +3406,7 @@ export default function DataPreparationPage() {
 
                 {/* Clinician Selection (Manual) */}
                 {(featureSelectionMode === 'manual' || featureSelectionMode === 'combined') && (
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-syne text-lg font-bold text-black-text">Clinician Feature Selection</h3>
                       <div className="text-xs text-purple-600 font-semibold">
@@ -3429,7 +3475,7 @@ export default function DataPreparationPage() {
 
                 {/* LASSO Feature Selection */}
                 {(featureSelectionMode === 'lasso' || featureSelectionMode === 'combined') && (
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="font-syne text-lg font-bold text-black-text">LASSO Feature Selection</h3>
                       {lassoFeatures.length > 0 && (
@@ -3695,7 +3741,7 @@ export default function DataPreparationPage() {
                 )}
 
                 {/* Final Selected Features Summary */}
-                <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
                   <h3 className="font-syne text-lg font-bold text-black-text mb-4">Final Selected Features</h3>
 
                   <div className="mb-4">
@@ -3798,7 +3844,7 @@ export default function DataPreparationPage() {
 
                 {/* Run Validation Button */}
                 {!validationResults ? (
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-8 text-center">
+                  <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-8 text-center">
                     <Shield className="w-16 h-16 text-purple-primary mx-auto mb-4" />
                     <h3 className="font-syne text-xl font-bold text-black-text mb-2">Run 10-Check Validation</h3>
                     <p className="text-sm text-gray-muted mb-6">
@@ -3895,33 +3941,61 @@ export default function DataPreparationPage() {
                     </div>
 
                     {/* Validation Checks */}
-                    <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl overflow-hidden">
+                    <div className="bg-white border border-gray-200 shadow-sm rounded-2xl overflow-hidden">
                       <div className="px-5 py-4 border-b border-white/40 bg-white/60">
                         <h3 className="font-syne text-base font-bold text-black-text">Validation Checks</h3>
                       </div>
                       <div className="p-5 space-y-3">
                         {validationResults.checks.map((check, idx) => {
-                          const statusIcon = check.status === 'passed' ? CheckCircle : AlertCircle;
-                          const StatusIcon = statusIcon;
-                          const statusColor = 
-                            check.status === 'passed' ? 'text-green' :
-                            check.severity === 'error' ? 'text-red-600' : 'text-amber';
-                          const bgColor = 
-                            check.status === 'passed' ? 'bg-green-dim' :
-                            check.severity === 'error' ? 'bg-red-50' : 'bg-amber-dim';
-                          
+                          const StatusIcon = check.status === 'passed' ? CheckCircle : AlertCircle;
+                          const isPassed = check.status === 'passed';
+                          const isError = check.status === 'error' || check.severity === 'error';
+                          const statusColor = isPassed ? 'text-green' : isError ? 'text-red-600' : 'text-amber';
+                          const bgColor = isPassed ? 'bg-green-dim' : isError ? 'bg-red-50' : 'bg-amber-dim';
+                          const borderColor = isPassed ? 'border-white/40' : isError ? 'border-red-200' : 'border-amber-200';
+                          const guide = !isPassed ? VALIDATION_FIX_GUIDE[check.name] : null;
+                          const prettyName = (check.name || 'Check').replace(/_/g, ' ').replace(/^\w/, (c) => c.toUpperCase());
+
                           return (
-                            <div key={idx} className={`p-4 rounded-xl border ${bgColor} border-white/40`}>
+                            <div
+                              key={idx}
+                              onClick={guide ? () => setActiveTab(guide.tab) : undefined}
+                              role={guide ? 'button' : undefined}
+                              tabIndex={guide ? 0 : undefined}
+                              onKeyDown={guide ? (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab(guide.tab); } } : undefined}
+                              className={`p-4 rounded-xl border ${bgColor} ${borderColor} ${guide ? 'cursor-pointer hover:shadow-md transition-all' : ''}`}
+                            >
                               <div className="flex items-start gap-3">
-                                <StatusIcon className={`w-5 h-5 ${statusColor} mt-0.5`} />
-                                <div className="flex-1">
-                                  <div className="flex items-center justify-between mb-1">
-                                    <h4 className="font-semibold text-sm text-black-text">{check.name}</h4>
-                                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusColor}`}>
+                                <StatusIcon className={`w-5 h-5 ${statusColor} mt-0.5 flex-shrink-0`} />
+                                <div className="flex-1 min-w-0">
+                                  <div className="flex items-center justify-between mb-1 gap-2">
+                                    <h4 className="font-semibold text-sm text-black-text">{prettyName}</h4>
+                                    <span className={`px-2 py-0.5 rounded text-xs font-bold ${statusColor} flex-shrink-0`}>
                                       {check.status.toUpperCase()}
                                     </span>
                                   </div>
                                   <p className="text-xs text-gray-muted">{check.message}</p>
+
+                                  {guide && (
+                                    <div className="mt-3 pt-3 border-t border-black/5 space-y-2">
+                                      {isError ? (
+                                        <p className="text-xs text-red-700"><span className="font-semibold">To fix:</span> {guide.fix}</p>
+                                      ) : (
+                                        <>
+                                          {guide.ifIgnored && (
+                                            <p className="text-xs text-amber-800"><span className="font-semibold">If you don&apos;t fix this:</span> {guide.ifIgnored}</p>
+                                          )}
+                                          <p className="text-xs text-gray-600"><span className="font-semibold">To fix:</span> {guide.fix}</p>
+                                        </>
+                                      )}
+                                      <button
+                                        onClick={(e) => { e.stopPropagation(); setActiveTab(guide.tab); }}
+                                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-white transition-all ${isError ? 'bg-red-600 hover:bg-red-700' : 'bg-amber-500 hover:bg-amber-600'}`}
+                                      >
+                                        Fix in {guide.label} →
+                                      </button>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
                             </div>
@@ -3932,7 +4006,7 @@ export default function DataPreparationPage() {
 
                     {/* Recommendations */}
                     {validationResults.recommendations.length > 0 && (
-                      <div className="bg-gradient-to-br from-purple-50 to-purple-50/50 border border-purple-200 rounded-2xl p-5">
+                      <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-5">
                         <div className="flex items-center gap-2 mb-3">
                           <Zap className="w-5 h-5 text-purple-primary" />
                           <h3 className="font-syne text-base font-bold text-purple-primary">Recommendations</h3>
@@ -3973,198 +4047,136 @@ export default function DataPreparationPage() {
             {/* TAB 8: Summary */}
             {activeTab === 'summary' && selectedBatch && (
               <div className="space-y-6">
-                {/* Configuration Summary Card */}
-                <div className="bg-gradient-to-br from-purple-50 to-purple-100 border-2 border-purple-300 rounded-2xl p-6">
-                  <div className="flex items-center justify-between mb-4">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-lg bg-purple-primary flex items-center justify-center">
-                        <BarChart3 className="w-5 h-5 text-white" />
+                {/* ── Summary hero ── */}
+                <div className="relative overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+                  <div className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-purple-primary via-fuchsia-400 to-purple-primary" />
+                  <div className="p-6 flex items-start justify-between gap-6 flex-wrap">
+                    <div className="flex items-start gap-4">
+                      <div className="w-12 h-12 rounded-xl bg-purple-primary/10 text-purple-primary flex items-center justify-center flex-shrink-0">
+                        <BarChart3 className="w-6 h-6" />
                       </div>
-                      <h3 className="font-syne text-xl font-bold text-purple-primary">Configuration Summary</h3>
+                      <div>
+                        <div className="text-[11px] font-semibold uppercase tracking-wider text-gray-400">Preparation Summary</div>
+                        <h2 className="font-syne text-2xl font-bold text-black-text leading-tight">{selectedBatch.name}</h2>
+                        <div className="flex items-center gap-2 mt-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded-md bg-gray-100 text-gray-500 text-[11px] font-mono">{String(selectedBatch.id).slice(0, 8)}…</span>
+                          <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${isReadyForTraining ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${isReadyForTraining ? 'bg-green-500' : 'bg-amber-500'}`} />
+                            {isReadyForTraining ? 'Ready for training' : `${summaryDoneCount}/8 steps complete`}
+                          </span>
+                        </div>
+                      </div>
                     </div>
-                    <button
-                      onClick={saveConfiguration}
-                      className="flex items-center gap-2 px-4 py-2 rounded-lg bg-white border-2 border-purple-300 text-purple-primary hover:bg-purple-50 transition-all font-medium"
-                    >
-                      <Save className="w-4 h-4" />
-                      Save Draft
-                    </button>
-                  </div>
-                  
-                  <div className="grid grid-cols-2 gap-4">
-                    <button onClick={() => setActiveTab('upload')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isUploadComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isUploadComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">1</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Dataset Selected</div>
-                          <div className="text-xs text-gray-muted">{selectedBatch.name}</div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('labeling')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isLabelingComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isLabelingComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">2</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Labeling Progress</div>
-                          <div className="text-xs text-gray-muted">{labelingProgress}% complete ({labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0}/{labelingStats?.total_records ?? selectedBatch.totalRecords ?? 0} records)</div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('target')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isTargetComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isTargetComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">3</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Target Variable</div>
-                          <div className="text-xs text-gray-muted">{isTargetComplete ? (targetColumn || 'Not set') : 'Not confirmed yet'}</div>
-                          <div className="text-xs text-gray-muted mt-1">Split: {((1-trainTestSplit)*100).toFixed(0)}% train / {(trainTestSplit*100).toFixed(0)}% test {stratifyEnabled && '(stratified)'}</div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('preprocessing')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isPreprocessingComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isPreprocessingComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">4</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Preprocessing</div>
-                          <div className="text-xs text-gray-muted">
-                            {[filtrationReport && 'Filtration', imputationReport && 'Imputation', winsorizeReport && 'Winsorization', standardizationReport && 'Standardization'].filter(Boolean).join(', ') || 'Not run yet'}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('features')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isFeaturesComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isFeaturesComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">5</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Feature Engineering</div>
-                          <div className="text-xs text-gray-muted">{selectedFeatures.length > 0 ? `${selectedFeatures.length} features engineered` : 'Not configured'}</div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('feature-selection')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          finalFeatures.length > 0 ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {finalFeatures.length > 0 ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">6</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Feature Selection</div>
-                          <div className="text-xs text-gray-muted">{finalFeatures.length > 0 ? `${finalFeatures.length} features confirmed for training` : 'Not confirmed yet'}</div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <button onClick={() => setActiveTab('validation')} className="bg-white/80 rounded-xl p-4 text-left hover:bg-white hover:shadow-md transition-all cursor-pointer">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isValidationComplete ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isValidationComplete ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">7</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Validation Status</div>
-                          <div className="text-xs text-gray-muted">
-                            {validationResults
-                              ? `${validationResults.passed}/${validationResults.total_checks} checks passed`
-                              : 'Not run yet'}
-                          </div>
-                        </div>
-                      </div>
-                    </button>
-
-                    <div className="bg-white/80 rounded-xl p-4">
-                      <div className="flex items-start gap-3">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center flex-shrink-0 ${
-                          isReadyForTraining ? 'bg-green-600' : 'bg-gray-300'
-                        }`}>
-                          {isReadyForTraining ? <CheckCircle className="w-4 h-4 text-white" /> : <span className="text-xs text-white font-bold">8</span>}
-                        </div>
-                        <div className="flex-1">
-                          <div className="font-semibold text-sm text-black-text mb-1">Ready for Training</div>
-                          <div className={`text-xs font-semibold ${
-                            isReadyForTraining ? 'text-green-600' : 'text-amber-600'
-                          }`}>
-                            {isReadyForTraining ? 'All checks passed ✓' : 'Complete all steps'}
-                          </div>
-                        </div>
-                      </div>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        onClick={saveConfiguration}
+                        className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-gray-200 text-gray-700 bg-white hover:bg-gray-50 transition-all text-sm font-medium"
+                      >
+                        <Save className="w-4 h-4" />
+                        Save Draft
+                      </button>
+                      <button
+                        onClick={handleProceedToTraining}
+                        disabled={!isReadyForTraining || loading}
+                        className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-purple-primary text-white hover:shadow-lg hover:shadow-purple-primary/25 transition-all text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none"
+                      >
+                        {loading ? 'Proceeding…' : 'Proceed to Training'}
+                        <Play className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
-                  
-                  <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-                    <div className="flex items-start gap-2">
-                      <AlertCircle className="w-4 h-4 text-blue-600 mt-0.5 flex-shrink-0" />
-                      <p className="text-xs text-blue-600">
-                        <span className="font-semibold">Keyboard Shortcut:</span> Press <kbd className="px-1.5 py-0.5 bg-white border border-blue-300 rounded text-xs font-mono">Enter</kbd> to advance to the next tab when current step is complete.
-                      </p>
-                    </div>
+
+                  {/* KPI strip */}
+                  <div className="grid grid-cols-2 md:grid-cols-4 border-t border-gray-100 divide-x divide-gray-100">
+                    {[
+                      { Icon: Database, label: 'Total samples', value: selectedBatch.totalRecords ?? '—', tint: 'text-purple-primary' },
+                      { Icon: Tag, label: 'Labeled records', value: labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0, sub: `${labelingProgress}%`, tint: 'text-blue-600' },
+                      { Icon: Filter, label: 'Final features', value: finalFeatures.length > 0 ? finalFeatures.length : (selectedFeatures.length || '—'), tint: 'text-indigo-600' },
+                      { Icon: Shield, label: 'Quality score', value: summaryQualityScore != null ? summaryQualityScore : '—', sub: summaryQualityScore != null ? '/100' : 'not run', tint: 'text-green-600' },
+                    ].map((k, i) => (
+                      <div key={i} className="px-5 py-4">
+                        <div className="flex items-center gap-2 text-gray-400 mb-1.5">
+                          <k.Icon className="w-4 h-4" />
+                          <span className="text-[11px] font-semibold uppercase tracking-wide">{k.label}</span>
+                        </div>
+                        <div className="flex items-baseline gap-1">
+                          <span className={`font-syne text-2xl font-bold ${k.tint}`}>{k.value}</span>
+                          {k.sub && <span className="text-xs text-gray-400 font-medium">{k.sub}</span>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* ── Pipeline tracker ── */}
+                <div className="bg-white rounded-2xl border border-gray-200 shadow-sm p-6">
+                  <div className="flex items-center justify-between mb-5 gap-3 flex-wrap">
+                    <h3 className="font-syne text-base font-bold text-black-text">Preparation pipeline</h3>
+                    <span className="text-xs text-gray-400">{summaryDoneCount} of {summarySteps.length} complete · click a stage to revisit</span>
+                  </div>
+                  <div className="flex items-start">
+                    {summarySteps.map((s, i) => (
+                      <div key={s.key} className="contents">
+                        {i > 0 && (
+                          <div className={`flex-1 h-0.5 mt-[18px] rounded-full ${summarySteps[i - 1].done ? 'bg-green-400' : 'bg-gray-200'}`} />
+                        )}
+                        <button
+                          type="button"
+                          onClick={s.tab ? () => setActiveTab(s.tab) : undefined}
+                          className={`flex flex-col items-center gap-2 px-1 w-[84px] ${s.tab ? 'cursor-pointer group' : 'cursor-default'}`}
+                        >
+                          <div className={`w-9 h-9 rounded-full flex items-center justify-center text-xs font-bold transition-all ${s.done ? 'bg-green-500 text-white shadow-sm shadow-green-500/30' : 'bg-gray-100 text-gray-400 border border-gray-200 group-hover:border-purple-primary/40'}`}>
+                            {s.done ? <CheckCircle className="w-5 h-5" /> : s.n}
+                          </div>
+                          <div className="text-center">
+                            <div className={`text-[11px] font-semibold ${s.done ? 'text-black-text' : 'text-gray-400'}`}>{s.label}</div>
+                            <div className="text-[10px] text-gray-400 leading-tight mt-0.5 truncate max-w-[80px]">{s.detail}</div>
+                          </div>
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 </div>
                 
-                <div className="grid grid-cols-2 gap-6">
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
                   {/* Dataset Overview */}
-                  <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+                  <div className="lg:col-span-2 bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
                     <h3 className="font-syne text-lg font-bold text-black-text mb-4">Dataset Overview</h3>
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Dataset Name</span>
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Dataset Name</span>
                         <span className="text-sm font-semibold text-black-text">{selectedBatch.name}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Batch ID</span>
-                        <span className="text-sm font-mono text-black-text">{selectedBatch.id}</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Batch ID</span>
+                        <span className="text-xs font-mono text-gray-600">{selectedBatch.id}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Total Samples</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Total Samples</span>
                         <span className="text-sm font-semibold text-purple-primary">{selectedBatch.totalRecords}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Engineered Features</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Engineered Features</span>
                         <span className="text-sm font-semibold text-black-text">{selectedFeatures.length > 0 ? selectedFeatures.length : 'Not configured'}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Final Selected Features</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Final Selected Features</span>
                         <span className="text-sm font-semibold text-black-text">{finalFeatures.length > 0 ? finalFeatures.length : 'Not confirmed'}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Target Column</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Target Column</span>
                         <span className="text-sm font-semibold text-purple-primary">{targetColumn || 'Not set'}</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Train/Test Split</span>
-                        <span className="text-sm font-semibold text-black-text">{((1-trainTestSplit)*100).toFixed(0)}/{(trainTestSplit*100).toFixed(0)}</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Evaluation</span>
+                        <span className="text-sm font-medium text-gray-400">Chosen at training</span>
                       </div>
-                      <div className="flex items-center justify-between py-2 border-b border-white/40">
-                        <span className="text-sm text-gray-muted">Labeled Records</span>
-                        <span className="text-sm font-semibold text-green">{labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0}</span>
+                      <div className="flex items-center justify-between py-2 border-b border-gray-100">
+                        <span className="text-sm text-gray-500">Labeled Records</span>
+                        <span className="text-sm font-semibold text-green-600">{labelingStats?.labeled_records ?? selectedBatch.labeledRecords ?? 0}</span>
                       </div>
                       <div className="flex items-center justify-between py-2">
-                        <span className="text-sm text-gray-muted">Status</span>
+                        <span className="text-sm text-gray-500">Status</span>
                         <span className={`px-2 py-1 rounded text-xs font-bold ${(statusConfig[selectedBatch.status] || statusConfig.default).bg} ${(statusConfig[selectedBatch.status] || statusConfig.default).text}`}>
                           {(statusConfig[selectedBatch.status] || statusConfig.default).label}
                         </span>
@@ -4173,21 +4185,28 @@ export default function DataPreparationPage() {
                   </div>
 
                   {/* Quality Score */}
-                  <div className="bg-gradient-to-br from-purple-50 to-purple-50/50 border border-purple-200 rounded-2xl p-6">
-                    <h3 className="font-syne text-lg font-bold text-purple-primary mb-4">Data Quality Score</h3>
+                  <div className="bg-white border border-gray-200 rounded-2xl p-6 shadow-sm">
+                    <h3 className="font-syne text-lg font-bold text-black-text mb-4">Data Quality Score</h3>
                     <div className="flex items-center justify-center mb-6">
-                      <div className="relative">
-                        <div className="w-32 h-32 rounded-full flex items-center justify-center bg-white border-8 border-purple-primary">
-                          <div className="text-center">
-                            <div className="font-syne text-3xl font-bold text-purple-primary">
-                              {validationResults 
-                                ? ((validationResults.passed / validationResults.total_checks) * 100).toFixed(0)
-                                : 'N/A'}
+                      {(() => {
+                        const score = summaryQualityScore;
+                        const C = 2 * Math.PI * 54;
+                        const pct = score == null ? 0 : Math.max(0, Math.min(100, score));
+                        const ringColor = score == null ? '#d1d5db' : pct >= 80 ? '#16a34a' : pct >= 50 ? '#f59e0b' : '#dc2626';
+                        return (
+                          <div className="relative w-36 h-36">
+                            <svg className="w-36 h-36 -rotate-90" viewBox="0 0 128 128">
+                              <circle cx="64" cy="64" r="54" fill="none" stroke="#f1f1f4" strokeWidth="10" />
+                              <circle cx="64" cy="64" r="54" fill="none" stroke={ringColor} strokeWidth="10" strokeLinecap="round"
+                                strokeDasharray={C} strokeDashoffset={C * (1 - pct / 100)} style={{ transition: 'stroke-dashoffset 0.8s ease' }} />
+                            </svg>
+                            <div className="absolute inset-0 flex flex-col items-center justify-center">
+                              <div className="font-syne text-3xl font-bold" style={{ color: ringColor }}>{score == null ? 'N/A' : score}</div>
+                              <div className="text-[11px] text-gray-400">{score == null ? 'not run' : 'out of 100'}</div>
                             </div>
-                            <div className="text-xs text-gray-muted">out of 100</div>
                           </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
                     </div>
                     <div className="space-y-2 text-sm">
                       <div className="flex items-center justify-between">
@@ -4230,30 +4249,55 @@ export default function DataPreparationPage() {
                 </div>
                 
                 {/* Action Buttons */}
-                <div className="flex items-center justify-between mt-8 p-6 bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl">
-                  <div>
-                    <h4 className="font-semibold text-black-text mb-1">Ready to proceed?</h4>
-                    <p className="text-sm text-gray-muted">
-                      {isReadyForTraining 
-                        ? 'All checks passed! You can now proceed to model training.'
-                        : 'Complete all preparation steps before training.'}
-                    </p>
+                <div className="flex items-center justify-between gap-6 flex-wrap p-6 bg-white border border-gray-200 rounded-2xl shadow-sm">
+                  <div className="flex items-center gap-3">
+                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${isReadyForTraining ? 'bg-green-100 text-green-600' : 'bg-amber-100 text-amber-600'}`}>
+                      {isReadyForTraining ? <CheckCircle className="w-5 h-5" /> : <AlertCircle className="w-5 h-5" />}
+                    </div>
+                    <div>
+                      <h4 className="font-semibold text-black-text mb-0.5">{isReadyForTraining ? 'Ready to proceed' : 'Not ready yet'}</h4>
+                      {isReadyForTraining ? (
+                        <p className="text-sm text-gray-500">All checks passed — you can proceed to model training.</p>
+                      ) : (
+                        <>
+                          <p className="text-sm text-gray-500 mb-2">
+                            {trainingBlockers.length > 0
+                              ? 'To enable training, finish:'
+                              : `Complete the remaining ${8 - summaryDoneCount} step${8 - summaryDoneCount === 1 ? '' : 's'} before training.`}
+                          </p>
+                          {trainingBlockers.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              {trainingBlockers.map((b, i) => (
+                                <button
+                                  key={i}
+                                  onClick={() => setActiveTab(b.tab)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs font-medium hover:bg-amber-100 transition-colors"
+                                >
+                                  <AlertCircle className="w-3.5 h-3.5" />
+                                  {b.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
                   </div>
                   <div className="flex items-center gap-3">
                     <button
                       onClick={() => setActiveTab('upload')}
-                      className="flex items-center gap-2 px-6 py-3 rounded-lg border-2 border-gray-300 text-gray-700 hover:bg-gray-50 font-medium transition-all"
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl border border-gray-200 text-gray-700 hover:bg-gray-50 font-medium transition-all text-sm"
                     >
                       <ArrowLeft className="w-4 h-4" />
                       Back to Edit
                     </button>
-                    
+
                     <button
                       onClick={handleProceedToTraining}
                       disabled={!isReadyForTraining || loading}
-                      className="flex items-center gap-2 px-6 py-3 rounded-lg bg-purple-primary text-white hover:shadow-lg font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-purple-primary text-white hover:shadow-lg hover:shadow-purple-primary/25 font-semibold transition-all disabled:opacity-50 disabled:cursor-not-allowed disabled:shadow-none text-sm"
                     >
-                      {loading ? 'Saving & Proceeding...' : 'Proceed to Training'}
+                      {loading ? 'Saving & Proceeding…' : 'Proceed to Training'}
                       <Play className="w-4 h-4" />
                     </button>
                   </div>

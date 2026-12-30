@@ -144,6 +144,7 @@ async def predict_batch_patients(
                 batch_id=batch_id,
                 model_name=request.model_name,
                 metadata={
+                    'model_name': request.model_name,
                     'model_version': request.version,
                     'total_predictions': len(predictions),
                     'predicted_at': datetime.now().isoformat(),
@@ -356,10 +357,27 @@ async def list_prediction_history(
                 except:
                     pass  # Metadata file doesn't exist or failed to read
                 
+                # Recover model_name: prefer metadata, else parse it out of the
+                # filename. Older prediction batches were saved without
+                # model_name in metadata (and with varied filename prefixes like
+                # predictions_{dataset_id}_{model_name}_{timestamp}.csv), so
+                # without this fallback they show as "unknown". Match the
+                # filename against known algorithm names (longest first so
+                # "stacking_ensemble" wins over "ensemble").
+                model_name = metadata.get('model_name')
+                if not model_name or model_name == 'unknown':
+                    _known = [
+                        'stacking_ensemble', 'logistic_regression', 'gradient_boosting',
+                        'random_forest', 'decision_tree', 'extra_trees', 'naive_bayes',
+                        'lightgbm', 'catboost', 'xgboost', 'ensemble', 'adaboost',
+                    ]
+                    low = filename.lower()
+                    model_name = next((k for k in _known if k in low), 'unknown')
+
                 predictions_list.append({
                     "batch_id": batch_id,
                     "filename": filename,
-                    "model_name": metadata.get('model_name', 'unknown'),
+                    "model_name": model_name,
                     "model_version": metadata.get('model_version', 'unknown'),
                     "total_predictions": metadata.get('total_predictions', 0),
                     "predicted_at": metadata.get('predicted_at', obj.last_modified.isoformat()),

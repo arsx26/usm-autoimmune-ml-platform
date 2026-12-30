@@ -313,8 +313,41 @@ class DatasetGenerator:
         
         logger.info(f"Dropped {dropped_count} unlabeled records. Training on {len(df)} labeled records.")
         
-        # Remove identifier columns before creating feature matrix
-        id_cols = [col for col in df.columns if 'id' in col.lower() or 'record' in col.lower() or 'dataset_type' in col.lower()]
+        # Remove identifier columns before creating feature matrix.
+        # NOTE: also drop row-index / ordering columns (e.g. 'row_number_in_original',
+        # often surfaced as 'other_row_number_in_original') — a row's position in the
+        # source file is not a biomarker, and letting it become a feature is data
+        # leakage that silently inflates every reported metric.
+        # Patient/admission identifiers memorise the label the same way a row index
+        # does (every id maps to one patient's outcome), so they must never be features.
+        _ID_TOKENS = (
+            'hospitalization_number', 'hospital_number', 'admission_number',
+            'visit_number', 'patient_number', 'medical_record', 'mrn',
+            # Direct PII — never a biomarker, and using it as a feature both leaks
+            # (memorises the patient) and is a privacy violation.
+            'contact_information', 'contact_info', 'phone', 'telephone',
+            'email', 'address', 'patient_name', 'full_name',
+        )
+        def _is_index_col(name: str) -> bool:
+            n = name.lower()
+            return (
+                'id' in n or 'record' in n or 'dataset_type' in n
+                or 'row_number' in n or 'row_num' in n or 'rownum' in n
+                or n in ('index', 'unnamed: 0', 'unnamed:0') or n.endswith('_index')
+                or any(tok in n for tok in _ID_TOKENS)
+            )
+        id_cols = [col for col in df.columns if _is_index_col(col)]
+        # Free-text clinical-diagnosis columns name the diagnosis/organs in words
+        # (e.g. 'clinical_diagnosis_SLE; LN; ILD; Blood system') — they encode the
+        # label rather than measure a biomarker, so for a biomarker-based model
+        # (Zhu et al.) they are leakage. NOTE: scoped to 'clinical_diagnosis' so
+        # legitimate temporal features like 'time_since_diagnosis' are kept.
+        diagnosis_cols = [col for col in df.columns if 'clinical_diagnosis' in col.lower()]
+        if diagnosis_cols:
+            logger.warning(
+                f"Excluding {len(diagnosis_cols)} clinical-diagnosis column(s) from "
+                f"features (free-text diagnosis encodes the label, not a biomarker)."
+            )
         # Also drop other label columns that are not the target (they're outputs, not features)
         other_label_cols = [col for col in df.columns if col.startswith('labels_') and col != target_column]
         # Also drop the raw column(s) the target label was derived from (e.g. 'other_sledai'
@@ -332,7 +365,7 @@ class DatasetGenerator:
                 f"Excluding {len(leakage_source_cols)} column(s) from features because the "
                 f"target was derived from them (label leakage guard): {leakage_source_cols}"
             )
-        columns_to_drop = list(set(id_cols + other_label_cols + leakage_source_cols + [target_column]))
+        columns_to_drop = list(set(id_cols + diagnosis_cols + other_label_cols + leakage_source_cols + [target_column]))
 
         X = df.drop(columns=columns_to_drop)
         y = df[target_column]

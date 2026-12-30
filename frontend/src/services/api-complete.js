@@ -541,6 +541,26 @@ export const trainingAPI = {
   },
 
   /**
+   * Mark stuck jobs (running/pending past a threshold) as failed.
+   * @returns {Promise<{cancelled: number}>}
+   */
+  cancelStuckJobs: async (olderThanMinutes = 30) => {
+    const response = await api.post('/ml/train/jobs/cancel-stuck', null, {
+      params: { older_than_minutes: olderThanMinutes }
+    });
+    return response.data;
+  },
+
+  /**
+   * Delete failed jobs to clear clutter.
+   * @returns {Promise<{deleted: number}>}
+   */
+  clearFailedJobs: async () => {
+    const response = await api.post('/ml/train/jobs/clear-failed');
+    return response.data;
+  },
+
+  /**
    * Get list of all trained models
    * @param {number} limit - Maximum number of models to return
    * @returns {Promise<{models: array, total_count: number}>}
@@ -729,9 +749,10 @@ export const explainabilityAPI = {
    */
   generateLLMExplanation: async (shapResult) => {
     const response = await api.post('/ml/explain-prediction-nl', {
+      // Only send what we actually have. SHAP doesn't carry class probabilities,
+      // so omit them — sending an empty dict made the model report "0% confidence".
       prediction_result: {
         prediction: shapResult?.predicted_class,
-        probabilities: {},
       },
       shap_explanation: shapResult,
     });

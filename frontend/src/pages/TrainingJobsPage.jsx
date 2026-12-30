@@ -26,6 +26,7 @@ import {
   Database,
   Activity,
   XCircle,
+  Trash2,
   PlayCircle,
   Users,
   X,
@@ -35,6 +36,7 @@ import {
   FolderOpen
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import ModelingStepsNav from '../components/ModelingStepsNav';
 import PageHeader from '../components/PageHeader';
 import CommentThread from '../components/CommentThread';
@@ -76,6 +78,7 @@ const META_LEARNERS = [
 ];
 
 export default function TrainingJobsPage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   const [user, setUser] = useState(null);
@@ -229,6 +232,10 @@ export default function TrainingJobsPage() {
             ml_prep_status: upload.ml_prep_status || 'not_started',
             active_label_column: upload.active_label_column || null,
             available_label_columns: upload.available_label_columns || [],
+            // Ownership + provenance for a strategic, lineage-aware picker
+            is_owner: upload.is_owner !== false,
+            uploaded_by: upload.uploaded_by || null,
+            forked_from: upload.forked_from || null,
           }));
         
         console.log('[Training] Datasets transformed:', datasets.length);
@@ -371,6 +378,40 @@ export default function TrainingJobsPage() {
     }
   };
 
+  const [cleaningJobs, setCleaningJobs] = useState(false);
+
+  const handleCancelStuck = async () => {
+    setCleaningJobs(true);
+    try {
+      const { cancelled } = await trainingAPI.cancelStuckJobs(30);
+      showToast('success', cancelled > 0
+        ? `Cancelled ${cancelled} stuck job${cancelled !== 1 ? 's' : ''}.`
+        : 'No stuck jobs to cancel.');
+      await refreshHistory();
+    } catch (error) {
+      showToast('warning', 'Could not cancel stuck jobs: ' + (error?.message || 'unknown error'));
+    } finally {
+      setCleaningJobs(false);
+    }
+  };
+
+  const handleClearFailed = async () => {
+    const failedCount = trainingHistory.filter(j => j.status === 'failed').length;
+    if (failedCount > 0 && !window.confirm(`Permanently delete your ${failedCount} failed job${failedCount !== 1 ? 's' : ''}? This cannot be undone.`)) return;
+    setCleaningJobs(true);
+    try {
+      const { deleted } = await trainingAPI.clearFailedJobs();
+      showToast('success', deleted > 0
+        ? `Cleared ${deleted} failed job${deleted !== 1 ? 's' : ''}.`
+        : 'No failed jobs to clear.');
+      await refreshHistory();
+    } catch (error) {
+      showToast('warning', 'Could not clear failed jobs: ' + (error?.message || 'unknown error'));
+    } finally {
+      setCleaningJobs(false);
+    }
+  };
+
   // Toggle model selection
   const toggleModel = (modelId) => {
     setSelectedModels(prev =>
@@ -385,7 +426,7 @@ export default function TrainingJobsPage() {
     try {
       // Validate dataset selection
       if (!config.batchId) {
-        alert('Please select a dataset first');
+        showToast('warning', 'Please select a dataset first');
         return;
       }
 
@@ -491,7 +532,7 @@ export default function TrainingJobsPage() {
       
     } catch (error) {
       console.error('Error starting training run:', error);
-      alert('Failed to start training run: ' + error.message);
+      showToast('warning', 'Failed to start training run: ' + error.message);
       setIsPreparingDataset(false);
       setIsStartingTraining(false);
       setDatasetPrepStatus('');
@@ -582,7 +623,7 @@ export default function TrainingJobsPage() {
       
       // Show detailed error message
       const errorMsg = error.response?.data?.detail || error.message;
-      alert(`Failed to start ensemble training:\n\n${errorMsg}\n\nDataset ID: ${activeRun?.datasetId}\nBase Models: ${completedModels.map(m => m.jobId).join(', ')}`);
+      showToast('warning', `Failed to start ensemble training:\n\n${errorMsg}\n\nDataset ID: ${activeRun?.datasetId}\nBase Models: ${completedModels.map(m => m.jobId).join(', ')}`);
     }
   };
 
@@ -618,7 +659,7 @@ export default function TrainingJobsPage() {
       }, 10000);
     } catch (error) {
       const msg = error.response?.data?.detail || error.message;
-      alert(`Failed to start ensemble: ${msg}`);
+      showToast('warning', `Failed to start ensemble: ${msg}`);
     } finally {
       setHistoryEnsembleLoading(false);
     }
@@ -626,15 +667,16 @@ export default function TrainingJobsPage() {
 
   return (
     <DashboardLayout>
-      <div className="flex-1 flex flex-col" style={{ background: '#FFFFFF' }}>
+      <Toast toast={toast} onDismiss={dismissToast} />
+      <div className="flex-1 flex flex-col" style={{ background: '#FAFBFC' }}>
       <PageHeader title="Training Jobs" subtitle="Training" user={user} />
       <ModelingStepsNav />
-      <div className="min-h-screen flex flex-col" style={{ zoom: 0.85, background: '#FFFFFF' }}>
+      <div className="min-h-screen flex flex-col" style={{ zoom: 0.78, background: '#FAFBFC' }}>
 
         {/* Stats Bar */}
         {activeRun && (
-          <div className="px-6 py-4 bg-white/40 backdrop-blur-sm border-b border-white/20">
-            <div className="max-w-7xl mx-auto grid grid-cols-4 gap-4">
+          <div className="px-6 py-4 border-b border-gray-200">
+            <div className="w-full grid grid-cols-4 gap-4">
               <StatCard icon={Layers} label="Selected Models" value={totalJobs} color="purple" />
               <StatCard icon={Zap} label="Currently Training" value={activeJobs} color="amber" />
               <StatCard icon={CheckCircle} label="Completed" value={completedJobs} color="green" />
@@ -645,12 +687,12 @@ export default function TrainingJobsPage() {
 
         {/* Content */}
         <div className="p-6">
-          <div className="max-w-7xl mx-auto space-y-6">
+          <div className="w-full space-y-6">
             
             {/* Active Training Run */}
             {activeRun && (
               <div
-                className="bg-white/80 backdrop-blur-sm border rounded-2xl p-6 relative overflow-hidden"
+                className="bg-white border rounded-2xl p-6 relative overflow-hidden"
                 style={{ borderColor: 'rgba(124,58,237,0.25)', boxShadow: '0 0 0 1px rgba(124,58,237,0.06), 0 8px 24px rgba(124,58,237,0.08)' }}
               >
                 {/* Prominent accent strip marking this as the active focus of the page */}
@@ -744,7 +786,7 @@ export default function TrainingJobsPage() {
 
             {/* No Active Run Banner */}
             {!activeRun && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-5">
+              <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-5">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-4">
                     <div className="w-10 h-10 rounded-xl bg-purple-dim flex items-center justify-center">
@@ -757,7 +799,8 @@ export default function TrainingJobsPage() {
                   </div>
                   <button
                     onClick={() => setShowNewRunDialog(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-purple-primary text-white hover:bg-purple-primary/90 transition-colors text-sm font-medium"
+                    className="flex items-center gap-2 px-5 py-2.5 text-white rounded-xl font-semibold shadow-lg hover:shadow-xl transition-all hover:scale-105"
+                    style={{ background: 'linear-gradient(135deg, #0A0118 0%, #1A0633 100%)' }}
                   >
                     <Plus className="w-4 h-4" />
                     New Training Run
@@ -767,7 +810,7 @@ export default function TrainingJobsPage() {
             )}
 
             {/* Training History — always visible */}
-            <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-6">
+            <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-6">
               <div className="flex items-center justify-between mb-3">
                 <div>
                   <h2 className="font-syne text-base font-bold text-black-text">Training History</h2>
@@ -775,14 +818,34 @@ export default function TrainingJobsPage() {
                     {loadingHistory ? 'Loading...' : `${trainingHistory.length} model run${trainingHistory.length !== 1 ? 's' : ''} completed`}
                   </p>
                 </div>
-                <button
-                  onClick={refreshHistory}
-                  disabled={loadingHistory}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-gray-50 transition-colors text-sm text-gray-muted disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
-                  Refresh
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleCancelStuck}
+                    disabled={cleaningJobs || loadingHistory}
+                    title="Mark orphaned running/pending jobs as failed"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-amber-50 transition-colors text-sm text-amber disabled:opacity-50"
+                  >
+                    <XCircle className="w-3.5 h-3.5" />
+                    Cancel stuck
+                  </button>
+                  <button
+                    onClick={handleClearFailed}
+                    disabled={cleaningJobs || loadingHistory}
+                    title="Permanently delete your failed jobs"
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-red-50 transition-colors text-sm text-red-500 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Clear failed
+                  </button>
+                  <button
+                    onClick={refreshHistory}
+                    disabled={loadingHistory}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-gray-50 transition-colors text-sm text-gray-muted disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
+                    Refresh
+                  </button>
+                </div>
               </div>
               {/* Quick status overview — also doubles as a filter */}
               <div className="flex items-center gap-2 mb-3 flex-wrap">
@@ -1391,7 +1454,10 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
   const [step, setStep] = useState(selectedDataset ? 2 : 1);
   const [datasetSearch, setDatasetSearch] = useState('');
   const [showAllDatasets, setShowAllDatasets] = useState(false);
+  const [datasetScope, setDatasetScope] = useState('mine'); // 'mine' | 'all' researchers
+  const [showUnprepared, setShowUnprepared] = useState(false);
   const DATASET_VISIBLE = 10;
+  const isTrainable = (d) => d.ml_prep_status === 'ml_ready' || (d.labeled_count || 0) > 0;
 
   const getCleanName = (dataset) => {
     const raw = dataset.original_filename || dataset.file_name || '';
@@ -1477,7 +1543,24 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
           {/* ─── STEP 1: Dataset ─── */}
           {step === 1 && (
             <div className="space-y-3">
-              <p className="text-sm text-gray-muted">Select the dataset to train on. Newest first — defaults to the latest upload.</p>
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <p className="text-sm text-gray-muted">Pick a dataset to train on. Ready-to-train datasets are shown first.</p>
+                {/* Scope: your own datasets vs every researcher's */}
+                <div className="inline-flex rounded-lg border border-gray-200 overflow-hidden text-xs font-medium flex-shrink-0">
+                  <button
+                    onClick={() => setDatasetScope('mine')}
+                    className={`px-3 py-1.5 transition-colors ${datasetScope === 'mine' ? 'bg-purple-primary text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+                  >
+                    My datasets
+                  </button>
+                  <button
+                    onClick={() => setDatasetScope('all')}
+                    className={`px-3 py-1.5 border-l border-gray-200 transition-colors ${datasetScope === 'all' ? 'bg-purple-primary text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}`}
+                  >
+                    All researchers
+                  </button>
+                </div>
+              </div>
 
               {/* Search */}
               <div className="relative">
@@ -1498,11 +1581,39 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                   <p className="text-sm text-gray-muted mt-1">Upload and label a dataset in Data Preparation first</p>
                 </div>
               ) : (() => {
-                const filtered = availableDatasets.filter(d =>
+                const pickedId = selectedDataset?.batch_id;
+                // Scope: own datasets (+ whichever other-researcher dataset was explicitly picked), or everyone's.
+                const scoped = availableDatasets.filter(d =>
+                  datasetScope === 'all' || d.is_owner || d.batch_id === pickedId
+                );
+                // Trainable-first: hide unprepared behind a toggle (always keep the picked one visible).
+                const unpreparedCount = scoped.filter(d => !isTrainable(d) && d.batch_id !== pickedId).length;
+                const readyScoped = showUnprepared
+                  ? scoped
+                  : scoped.filter(d => isTrainable(d) || d.batch_id === pickedId);
+                const searched = readyScoped.filter(d =>
                   !datasetSearch || getCleanName(d).toLowerCase().includes(datasetSearch.toLowerCase())
                 );
+                // Ready datasets sort above not-yet-ready ones; parent already ordered newest-first.
+                const filtered = [...searched].sort((a, b) => (isTrainable(b) ? 1 : 0) - (isTrainable(a) ? 1 : 0));
                 const visible = showAllDatasets || datasetSearch ? filtered : filtered.slice(0, DATASET_VISIBLE);
                 const hiddenCount = filtered.length - visible.length;
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="text-center py-10">
+                      <Database className="w-10 h-10 text-gray-300 mx-auto mb-2" />
+                      <p className="text-sm text-gray-muted">
+                        {datasetScope === 'mine' ? 'No ready-to-train datasets of yours yet.' : 'No ready-to-train datasets found.'}
+                      </p>
+                      {unpreparedCount > 0 && (
+                        <button onClick={() => setShowUnprepared(true)} className="mt-2 text-sm text-purple-primary hover:underline">
+                          Show {unpreparedCount} unprepared dataset{unpreparedCount !== 1 ? 's' : ''}
+                        </button>
+                      )}
+                    </div>
+                  );
+                }
 
                 return (
                   <div className="space-y-2">
@@ -1533,7 +1644,17 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                                 {dataset.active_label_column && (
                                   <span className="text-gray-400"> · target: {dataset.active_label_column}</span>
                                 )}
+                                {!dataset.is_owner && dataset.uploaded_by && (
+                                  <span className="text-gray-400"> · by {dataset.uploaded_by}</span>
+                                )}
                               </div>
+                              {/* Lineage: forked from another researcher's dataset */}
+                              {dataset.forked_from && (
+                                <div className="mt-1 inline-flex items-center gap-1.5 text-[11px] text-purple-700 bg-purple-50 border border-purple-100 rounded-md px-1.5 py-0.5">
+                                  <GitBranch className="w-3 h-3 flex-shrink-0" />
+                                  <span className="truncate">Forked from "{dataset.forked_from.dataset_name}" · by {dataset.forked_from.owner}</span>
+                                </div>
+                              )}
                             </div>
                             {isSel && <CheckCircle className="w-5 h-5 text-purple-primary flex-shrink-0" />}
                           </div>
@@ -1543,6 +1664,12 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
                     {hiddenCount > 0 && (
                       <button onClick={() => setShowAllDatasets(true)} className="w-full py-2 text-sm text-purple-primary hover:underline text-center">
                         Show {hiddenCount} older dataset{hiddenCount !== 1 ? 's' : ''} →
+                      </button>
+                    )}
+                    {/* Reveal unprepared datasets (hidden by default so the list stays trainable-first) */}
+                    {!showUnprepared && unpreparedCount > 0 && (
+                      <button onClick={() => setShowUnprepared(true)} className="w-full py-2 text-xs text-gray-500 hover:text-gray-700 hover:underline text-center">
+                        Show {unpreparedCount} unprepared dataset{unpreparedCount !== 1 ? 's' : ''} (not yet labeled)
                       </button>
                     )}
                   </div>
@@ -1599,39 +1726,56 @@ function NewTrainingRunDialog({ availableDatasets, selectedModels, onToggleModel
               </div>
 
               {/* ② How We'll Evaluate It */}
-              <div className="p-4 rounded-xl border border-gray-150 bg-white space-y-4">
-                <div className="flex items-center gap-2">
-                  <span className="w-5 h-5 rounded-full bg-purple-dim text-purple-primary text-[11px] font-bold flex items-center justify-center flex-shrink-0">2</span>
-                  <span className="text-sm font-bold text-black-text">How We'll Evaluate It</span>
-                </div>
+              {(() => {
+                const labeled = selectedDataset?.labeled_count || selectedDataset?.record_count || 0;
+                const trainN = Math.floor(labeled * (1 - config.testSize));
+                const testN = Math.ceil(labeled * config.testSize);
+                const perFold = config.cvFolds > 0 ? Math.floor(trainN / config.cvFolds) : 0;
+                return (
+                  <div className="p-4 rounded-xl border border-gray-150 bg-white space-y-4">
+                    <div className="flex items-center gap-2">
+                      <span className="w-5 h-5 rounded-full bg-purple-dim text-purple-primary text-[11px] font-bold flex items-center justify-center flex-shrink-0">2</span>
+                      <span className="text-sm font-bold text-black-text">How We'll Evaluate It</span>
+                    </div>
+                    <p className="text-xs text-gray-muted -mt-1">The held-out test split and cross-validation are always used together for a reliable result on a small dataset.</p>
 
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <span className="text-sm text-gray-700">Held-out test split</span>
-                    <span className="text-sm font-semibold text-black-text">{Math.round((1 - config.testSize) * 100)}% train / {Math.round(config.testSize * 100)}% test</span>
-                  </div>
-                  <input
-                    type="range" min="0.1" max="0.4" step="0.05"
-                    value={config.testSize}
-                    onChange={e => onConfigChange(prev => ({ ...prev, testSize: parseFloat(e.target.value) }))}
-                    className="w-full accent-purple-600"
-                  />
-                </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-sm text-gray-700">Held-out test split</span>
+                        <span className="text-sm font-semibold text-black-text">{Math.round((1 - config.testSize) * 100)}% train / {Math.round(config.testSize * 100)}% test</span>
+                      </div>
+                      <input
+                        type="range" min="0.1" max="0.4" step="0.05"
+                        value={config.testSize}
+                        onChange={e => onConfigChange(prev => ({ ...prev, testSize: parseFloat(e.target.value) }))}
+                        className="w-full accent-purple-600"
+                      />
+                      {labeled > 0 && (
+                        <div className="text-xs text-gray-500 mt-1">Approx. <strong>{trainN}</strong> train, <strong>{testN}</strong> test samples (of {labeled} labeled) · stratified</div>
+                      )}
+                    </div>
 
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm text-gray-700">Cross-validation folds</span>
-                    <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-green-100 text-green-700">ALWAYS ON</span>
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm text-gray-700">Cross-validation folds</span>
+                          <span className="text-[11px] font-bold px-1.5 py-0.5 rounded-full bg-green-100 text-green-700">ALWAYS ON</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {labeled > 0 && <span className="text-xs text-gray-500">~{perFold} samples/fold</span>}
+                          <input
+                            type="number" min="3" max="10"
+                            value={config.cvFolds}
+                            onChange={e => onConfigChange(prev => ({ ...prev, cvFolds: Math.max(3, Math.min(10, parseInt(e.target.value) || 5)) }))}
+                            className="w-16 px-2 py-1 text-sm text-center border border-gray-200 rounded-lg"
+                          />
+                        </div>
+                      </div>
+                      <p className="text-sm text-gray-muted mt-2">Used internally during training for hyperparameter tuning — independent of the held-out test split above, which measures final performance.</p>
+                    </div>
                   </div>
-                  <input
-                    type="number" min="3" max="10"
-                    value={config.cvFolds}
-                    onChange={e => onConfigChange(prev => ({ ...prev, cvFolds: Math.max(3, Math.min(10, parseInt(e.target.value) || 5)) }))}
-                    className="w-16 px-2 py-1 text-sm text-center border border-gray-200 rounded-lg"
-                  />
-                </div>
-                <p className="text-sm text-gray-muted">Used internally during training for hyperparameter tuning — independent of the held-out test split above, which measures final performance.</p>
-              </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1766,7 +1910,7 @@ function StatCard({ icon: Icon, label, value, color }) {
   const c = colorMap[color];
 
   return (
-    <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-xl p-4">
+    <div className="bg-white border border-gray-200 shadow-sm rounded-xl p-4">
       <div className="flex items-center gap-3">
         <div className={`w-10 h-10 rounded-lg ${c.bg} flex items-center justify-center`}>
           <Icon className={`w-5 h-5 ${c.text}`} />
@@ -1909,17 +2053,6 @@ function ModelComparisonDialog({ models, selectedModels, onToggleModel, onClose 
               </div>
             )}
             
-            {/* Performance Radar Chart Placeholder */}
-            <div className="bg-gradient-to-br from-purple-50 to-blue-50 rounded-lg p-6 text-center">
-              <Activity className="w-12 h-12 text-purple-primary/40 mx-auto mb-3" />
-              <h3 className="font-syne text-sm font-bold text-gray-900 mb-2">Visual Comparison Chart</h3>
-              <p className="text-sm text-gray-600">
-                Radar chart visualization showing {comparisonData.length} models across {metrics.length} metrics
-              </p>
-              <div className="mt-4 text-[11px] text-gray-500">
-                📊 Chart implementation: Use Chart.js or Recharts for visualization
-              </div>
-            </div>
           </>
         )}
       </div>

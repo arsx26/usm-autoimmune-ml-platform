@@ -5,7 +5,7 @@
  * Date: April 12, 2026
  */
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, Fragment } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Download,
@@ -26,7 +26,7 @@ import { mlAPI, authAPI } from '../services/api';
 
 const OWN_TEST_SET = '__own_test_set__';
 
-export default function BatchPredictionPage() {
+export default function BatchPredictionPage({ embedded = false }) {
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   
@@ -52,6 +52,16 @@ export default function BatchPredictionPage() {
     };
     loadUser();
   }, []);
+
+  // Auto-select the model's own held-out test set as soon as a model is chosen,
+  // so the user can run predictions in one step without picking a dataset first
+  // (it's the recommended default and needs no upload). They can still switch to
+  // an uploaded dataset below.
+  useEffect(() => {
+    if (selectedModel && !selectedDatasetId) {
+      setSelectedDatasetId(OWN_TEST_SET);
+    }
+  }, [selectedModel, selectedDatasetId]);
 
   const fetchModels = async () => {
     try {
@@ -162,9 +172,12 @@ export default function BatchPredictionPage() {
     a.click();
   };
 
+  // When embedded in the unified Patient Scoring hub, drop our own chrome
+  // (sidebar + page header) so the hub provides a single frame.
+  const Wrapper = embedded ? Fragment : DashboardLayout;
   return (
-    <DashboardLayout>
-      <PageHeader title="Batch Prediction" subtitle="Predictions" user={user} />
+    <Wrapper>
+      {!embedded && <PageHeader title="Batch Prediction" subtitle="Predictions" user={user} />}
       <div className="flex-1 overflow-y-auto p-6" style={{ background: '#FAFBFC', zoom: 0.78 }}>
         <div className="max-w-7xl mx-auto space-y-6">
           {/* Top Actions */}
@@ -441,6 +454,6 @@ export default function BatchPredictionPage() {
           </div>
         </div>
       </div>
-    </DashboardLayout>
+    </Wrapper>
   );
 }

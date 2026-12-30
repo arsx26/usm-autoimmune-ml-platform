@@ -467,7 +467,7 @@ async def chat_with_ai(
                     TrainingJob.job_type.in_([JobType.BASE_MODEL, JobType.ENSEMBLE]),
                 )
                 .order_by(TrainingJob.completed_at.desc())
-                .limit(20)
+                .limit(8)  # fewer models in the prompt → shorter prefill → faster first token
                 .all()
             )
             models_summary = []

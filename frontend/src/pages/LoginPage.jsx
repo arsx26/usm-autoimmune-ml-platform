@@ -10,7 +10,6 @@ export default function LoginPage() {
   const [formData, setFormData] = useState({
     username: '',
     password: '',
-    rememberMe: false,
   });
   const [error, setError] = useState('');
   const [successMessage, setSuccessMessage] = useState('');
@@ -203,17 +202,7 @@ export default function LoginPage() {
                     </div>
                   </div>
                   
-                  <div className="flex items-center justify-between">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={formData.rememberMe}
-                        onChange={(e) => setFormData({ ...formData, rememberMe: e.target.checked })}
-                        className="w-4 h-4 border-gray-300 rounded text-purple-primary focus:ring-purple-primary"
-                      />
-                      <span className="text-sm text-gray-muted">Keep me signed in</span>
-                    </label>
-                    
+                  <div className="flex items-center justify-end">
                     <button
                       type="button"
                       onClick={() => navigate('/forgot-password')}
@@ -241,9 +230,9 @@ export default function LoginPage() {
                 
                 <p className="text-caption text-center mt-8">
                   By signing in, you agree to our{' '}
-                  <a href="/terms" className="text-purple-primary hover:underline">Terms of Service</a>
+                  <span className="text-purple-primary font-medium">Terms of Service</span>
                   {' '}and{' '}
-                  <a href="/privacy" className="text-purple-primary hover:underline">Privacy Policy</a>
+                  <span className="text-purple-primary font-medium">Privacy Policy</span>
                 </p>
               </div>
             </div>

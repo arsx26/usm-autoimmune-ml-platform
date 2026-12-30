@@ -8,7 +8,8 @@ import DashboardLayout from '../components/DashboardLayout';
 import PageHeader from '../components/PageHeader';
 
 // Phase 3 Dashboard Components
-import { DatasetStatusCard, DataQualityCard, BestModelCard, TrainedModelsCard } from '../components/dashboard/StatusCards';
+import { DatasetStatusCard, BestModelCard, TrainedModelsCard, ClinicalUseCard } from '../components/dashboard/StatusCards';
+import { NeedsAttentionPanel } from '../components/dashboard/NeedsAttentionPanel';
 import { DataQualityOverviewPanel } from '../components/dashboard/DataQualityOverviewPanel';
 import { ModelPerformancePanel } from '../components/dashboard/ModelPerformancePanel';
 import { FeatureImportancePanel } from '../components/dashboard/FeatureImportancePanel';
@@ -35,6 +36,7 @@ export default function DashboardPage() {
     totalRecords: 0,
     modelsDeployed: 0,
     trainingJobs: 0,
+    promotedModels: 0,
     labeledRecords: 0,
     unlabeledRecords: 0,
     totalUsers: 0,
@@ -45,6 +47,7 @@ export default function DashboardPage() {
 
   const [alerts, setAlerts] = useState([]);
   const [recentActivity, setRecentActivity] = useState([]);
+  const [attention, setAttention] = useState([]);
   
   // Dashboard panel data
   const [modelPerformance, setModelPerformance] = useState({
@@ -160,7 +163,8 @@ export default function DashboardPage() {
         totalUsers,
         totalPatients,
         modelsDeployed: totalModels,
-        trainingJobs: runningJobs
+        trainingJobs: runningJobs,
+        promotedModels: (userModels || []).filter(m => m.is_promoted).length
       }));
       
       // Generate alerts from data
@@ -192,7 +196,43 @@ export default function DashboardPage() {
       }
       
       setAlerts(newAlerts);
-      
+
+      // ========================================
+      // "NEEDS ATTENTION" WORK QUEUE (real signals only)
+      // ========================================
+      // Jobs running but not started in the last 24h are stuck orphans, not
+      // genuine training (no heartbeat on this platform).
+      const totalRunning = trainingData.running_jobs ?? 0;
+      const staleJobs = Math.max(0, totalRunning - runningJobs);
+      const failedJobs = trainingData.failed_jobs ?? 0;
+      const labelPct = totalRecords > 0 ? Math.round((labeledCount / totalRecords) * 100) : 0;
+      setAttention([
+        {
+          key: 'label',
+          count: unlabeledCount,
+          label: 'records to label',
+          desc: `Labeling is ${labelPct}% complete`,
+          route: '/data-preparation',
+          tone: 'amber',
+        },
+        {
+          key: 'failed',
+          count: failedJobs,
+          label: 'failed training runs',
+          desc: 'Across all your jobs — review errors or clean up',
+          route: '/training',
+          tone: 'rose',
+        },
+        {
+          key: 'stale',
+          count: staleJobs,
+          label: 'jobs stuck running',
+          desc: 'No progress in over 24h — likely orphaned, safe to cancel',
+          route: '/training',
+          tone: 'slate',
+        },
+      ]);
+
       // ========================================
       // FETCH MODEL PERFORMANCE DATA
       // ========================================
@@ -561,7 +601,7 @@ export default function DashboardPage() {
             <div className="flex items-center justify-between">
               <div>
                 <h1 className="font-syne text-[28px] font-semibold leading-tight mb-1.5 text-[#0A0118] tracking-tight">
-                  Welcome back, {user?.full_name?.split(' ')[0] || 'Nasrin'}
+                  Welcome back, {user?.full_name?.split(' ')[0] || 'there'}
                 </h1>
                 <div className="space-y-0.5">
                   <p className="text-[13px] text-[#1A0633] font-semibold tracking-wide">
@@ -616,33 +656,33 @@ export default function DashboardPage() {
         </motion.div>
         */}
 
+        {/* Needs-attention work queue (real signals) */}
+        <NeedsAttentionPanel items={attention} onNavigate={navigate} />
+
         {/* Phase 3: Status Cards Row - 4 Cards */}
-        <motion.div 
+        <motion.div
           className="grid grid-cols-4 gap-4 mb-6"
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6, delay: 0.2 }}
         >
-          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
-            <DatasetStatusCard 
+          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }} onClick={() => navigate('/data-preparation')} className="cursor-pointer">
+            <DatasetStatusCard
               count={stats.totalDatasets}
             />
           </motion.div>
-          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
-            <DataQualityCard
-              issues={stats.dataQualityIssues}
-              labeledPct={stats.dataQualityLabeledPct}
-            />
+          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }} onClick={() => navigate('/models')} className="cursor-pointer">
+            <ClinicalUseCard count={stats.promotedModels} />
           </motion.div>
-          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
+          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }} onClick={() => navigate('/models')} className="cursor-pointer">
             <BestModelCard
               auc={modelPerformance.rocAuc}
               modelName={modelPerformance.bestModelName}
               accuracy={modelPerformance.accuracy}
             />
           </motion.div>
-          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }}>
-            <TrainedModelsCard 
+          <motion.div whileHover={{ scale: 1.02, y: -3 }} transition={{ type: "spring", stiffness: 300 }} onClick={() => navigate('/models')} className="cursor-pointer">
+            <TrainedModelsCard
               count={stats.modelsDeployed}
               training={stats.trainingJobs}
             />
@@ -652,24 +692,25 @@ export default function DashboardPage() {
         {/* Recent Predictions Panel */}
         <RecentPredictionsPanel navigate={navigate} />
 
-        {/* Phase 3: Main Dashboard Layout */}
-        <div className="grid grid-cols-[minmax(0,1fr),380px] gap-4 mb-4">
-          <div className="flex flex-col gap-4">
-            <ModelPerformancePanel 
-              performance={modelPerformance}
-            />
-
-            <DataQualityOverviewPanel 
-              compact
-              data={dataQuality}
-            />
-          </div>
+        {/* Main dashboard layout: Model Performance + Feature Importance side by
+            side (comparable heights), with Data Quality as a full-width row below
+            so the feature panel sizes to its content instead of stretching. */}
+        <div className="grid grid-cols-[minmax(0,1fr),380px] gap-4 mb-4 items-start">
+          <ModelPerformancePanel
+            performance={modelPerformance}
+          />
 
           <FeatureImportancePanel
             compact
             features={featureImportance}
             meta={featureImportanceMeta}
             onViewAll={() => navigate('/features')}
+          />
+        </div>
+
+        <div className="mb-4">
+          <DataQualityOverviewPanel
+            data={dataQuality}
           />
         </div>
         </div>{/* end z-index wrapper */}

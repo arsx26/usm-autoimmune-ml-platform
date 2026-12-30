@@ -826,6 +826,7 @@ async def get_recent_uploads(
             FlexibleDatasetWide.import_method,
             FlexibleDatasetWide.created_at,
             FlexibleDatasetWide.created_by.label('uploader_id'),
+            FlexibleDatasetWide.forked_from_batch_id.label('forked_from_batch_id'),
             UserModel.full_name.label('uploader_name'),
             UserModel.username.label('uploader_username'),
             func.count(FlexibleDatasetWide.id).label('row_count')
@@ -845,6 +846,7 @@ async def get_recent_uploads(
             FlexibleDatasetWide.import_method,
             FlexibleDatasetWide.created_at,
             FlexibleDatasetWide.created_by,
+            FlexibleDatasetWide.forked_from_batch_id,
             UserModel.full_name,
             UserModel.username
         ).order_by(
@@ -908,16 +910,51 @@ async def get_recent_uploads(
                 'available_label_columns': [c for c in columns if c['labeled_count'] > 0],
                 'status': 'saved',
                 'ml_prep_status': ml_prep_status,
-                'is_owner': uploader_id == current_user.id if uploader_id else False
+                'is_owner': uploader_id == current_user.id if uploader_id else False,
+                # Lineage: if this batch was forked from another researcher's data,
+                # resolved to {batch_id, dataset_name, owner} in the post-pass below.
+                'forked_from': None,
+                '_forked_from_id': str(row.forked_from_batch_id) if row.forked_from_batch_id else None,
             })
     
+    # Resolve fork lineage: for every batch that was forked, look up the source
+    # batch's original name and owner so the UI can show "forked from X by Y".
+    fork_src_ids = {u['_forked_from_id'] for u in uploads if u.get('_forked_from_id')}
+    if fork_src_ids:
+        try:
+            lineage_rows = db.query(
+                FlexibleDatasetWide.import_batch_id,
+                FlexibleDatasetWide.dataset_name,
+                UserModel.full_name,
+                UserModel.username,
+            ).outerjoin(
+                UserModel, FlexibleDatasetWide.created_by == UserModel.id
+            ).filter(
+                FlexibleDatasetWide.import_batch_id.in_(fork_src_ids)
+            ).distinct().all()
+            lineage = {}
+            for bid, dname, fname, uname in lineage_rows:
+                lineage[str(bid)] = {
+                    'batch_id': str(bid),
+                    'dataset_name': dname or 'Dataset',
+                    'owner': fname or uname or 'Unknown researcher',
+                }
+            for u in uploads:
+                src = u.get('_forked_from_id')
+                if src and src in lineage:
+                    u['forked_from'] = lineage[src]
+        except Exception as e:
+            logger.warning(f"Could not resolve fork lineage: {e}")
+    for u in uploads:
+        u.pop('_forked_from_id', None)
+
     # Sort all uploads by date (most recent first)
     uploads_sorted = sorted(
-        uploads, 
-        key=lambda x: x.get('uploaded_at') or '', 
+        uploads,
+        key=lambda x: x.get('uploaded_at') or '',
         reverse=True
     )[:limit]
-    
+
     return {
         'uploads': uploads_sorted,
         'total': total_datasets_count,  # Total count of datasets in the selected scope (not limited)

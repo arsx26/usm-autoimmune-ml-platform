@@ -43,9 +43,11 @@ import {
   Users
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import { preprocessingAPI } from '../services/api';
 
 export default function DataCleaningPage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
   
@@ -169,7 +171,7 @@ export default function DataCleaningPage() {
   // Clean selected issues
   const cleanSelectedIssues = async () => {
     if (selectedIssues.length === 0) {
-      alert('Please select issues to clean');
+      showToast('warning', 'Please select issues to clean');
       return;
     }
     
@@ -192,7 +194,7 @@ export default function DataCleaningPage() {
       await loadQualityReport();
       clearSelection();
       
-      alert(`✓ Cleaned ${selectedIssues.length} issues successfully!`);
+      showToast('success', `✓ Cleaned ${selectedIssues.length} issues successfully!`);
     } catch (err) {
       console.error('Issue cleaning failed:', err);
       setError(err.response?.data?.detail || err.message);
@@ -257,12 +259,7 @@ export default function DataCleaningPage() {
       });
       setShowComparison(true);
       
-      alert('✓ Auto-clean completed!\n\n' +
-        'Applied:\n' +
-        '• Missing values filled (median/mode)\n' +
-        '• Duplicates removed\n' +
-        '• Outliers capped (IQR 1.5)\n\n' +
-        'Check the comparison view to see before/after stats!');
+      showToast('success', 'Auto-clean complete — missing values filled, duplicates removed, outliers capped. See the comparison view for before/after.');
       
     } catch (err) {
       console.error('Auto-clean failed:', err);
@@ -298,7 +295,7 @@ export default function DataCleaningPage() {
       });
       setShowComparison(true);
       
-      alert(`✓ Missing values handled!\n\n${result.message || 'Operation completed'}\n\nCheck the green comparison box to see before/after stats!`);
+      showToast('success', `✓ Missing values handled!\n\n${result.message || 'Operation completed'}\n\nCheck the green comparison box to see before/after stats!`);
       
     } catch (err) {
       console.error('Missing value handling failed:', err);
@@ -330,7 +327,7 @@ export default function DataCleaningPage() {
       });
       setShowComparison(true);
       
-      alert(`✓ Duplicates removed!\n\n${result.duplicates_removed || 0} rows removed\n\nCheck the green comparison box to see before/after stats!`);
+      showToast('success', `✓ Duplicates removed!\n\n${result.duplicates_removed || 0} rows removed\n\nCheck the green comparison box to see before/after stats!`);
       
     } catch (err) {
       console.error('Duplicate removal failed:', err);
@@ -366,7 +363,7 @@ export default function DataCleaningPage() {
       });
       setShowComparison(true);
       
-      alert(`✓ Outliers handled!\n\n${result.message || 'Operation completed'}\n\nCheck the green comparison box to see before/after stats!`);
+      showToast('success', `✓ Outliers handled!\n\n${result.message || 'Operation completed'}\n\nCheck the green comparison box to see before/after stats!`);
       
     } catch (err) {
       console.error('Outlier handling failed:', err);
@@ -402,7 +399,7 @@ export default function DataCleaningPage() {
       });
       setShowComparison(true);
       
-      alert(`✓ Patient records consolidated!\n\n${result.message}\n\nRows before: ${result.before_rows}\nRows after: ${result.after_rows}\nPatients consolidated: ${result.patients_consolidated}\n\nCheck the green comparison box to see before/after stats!`);
+      showToast('success', `✓ Patient records consolidated!\n\n${result.message}\n\nRows before: ${result.before_rows}\nRows after: ${result.after_rows}\nPatients consolidated: ${result.patients_consolidated}\n\nCheck the green comparison box to see before/after stats!`);
       
     } catch (err) {
       console.error('Patient aggregation failed:', err);
@@ -425,7 +422,7 @@ export default function DataCleaningPage() {
       await loadQualityReport();
       setBeforeStats(null);
       setAfterStats(null);
-      alert('✓ Changes undone - original data restored');
+      showToast('success', '✓ Changes undone - original data restored');
     } catch (err) {
       setError('Undo failed: ' + err.message);
     } finally {
@@ -451,6 +448,7 @@ export default function DataCleaningPage() {
   
   return (
     <DashboardLayout>
+      <Toast toast={toast} onDismiss={dismissToast} />
       {/* ═══ TOPBAR ═══ */}
       <div className="h-[70px] flex items-center gap-8 px-6 bg-[#F5F5F7] border-b border-gray-200 flex-shrink-0">
         <div className="flex flex-col gap-1">
@@ -469,7 +467,7 @@ export default function DataCleaningPage() {
             className="flex items-center gap-2 px-5 py-2.5 bg-white border-2 border-purple-600 text-purple-600 rounded-lg hover:bg-purple-50 transition-all text-sm font-semibold shadow-sm"
           >
             <ArrowLeft className="w-4 h-4" />
-            Return to Data Editor
+            Return
           </button>
         </div>
       </div>
@@ -678,277 +676,6 @@ export default function DataCleaningPage() {
                   </div>
                   <div className="text-sm font-medium text-gray-600">Quality Score</div>
                 </div>
-              </div>
-            </div>
-          </div>
-          
-          {/* Data Cleaning Operations */}
-          <div className="mb-6">
-            <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden">
-              <div className="px-6 py-4 bg-gray-50 border-b border-gray-200 flex items-center justify-between">
-                <h2 className="font-syne text-lg font-bold text-gray-900">Data Cleaning Operations</h2>
-                <button
-                  onClick={() => setShowAdvanced(!showAdvanced)}
-                  className="flex items-center gap-2 px-3 py-1.5 text-sm text-purple-600 hover:bg-white rounded-lg border border-purple-200 transition-colors font-medium"
-                >
-                  {showAdvanced ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
-                  {showAdvanced ? 'Hide' : 'Show'} Advanced Options
-                </button>
-              </div>
-              
-              <div className="p-6">
-                {/* Simple Mode: One-Click Auto-Clean */}
-                {!showAdvanced && (
-                  <div className="bg-gradient-to-br from-purple-50 via-blue-50 to-indigo-50 rounded-xl border-2 border-purple-200 p-6">
-                    <div className="flex items-start gap-5">
-                      <div className="w-14 h-14 rounded-xl bg-gradient-to-br from-purple-600 to-blue-600 flex items-center justify-center flex-shrink-0 shadow-lg">
-                        <Zap className="w-7 h-7 text-white" />
-                      </div>
-                      <div className="flex-1">
-                        <h3 className="font-syne text-lg font-bold text-gray-900 mb-2">Auto-Clean Mode</h3>
-                        <p className="text-sm text-gray-700 mb-4">
-                          Apply recommended cleaning operations with one click:
-                        </p>
-                        <div className="bg-white/60 rounded-lg p-4 mb-4">
-                          <ul className="text-sm text-gray-700 space-y-2">
-                            <li className="flex items-start gap-2">
-                              <div className="w-1.5 h-1.5 rounded-full bg-purple-600 mt-1.5 flex-shrink-0"></div>
-                              <span>Fill missing values (median for numbers, mode for categories)</span>
-                            </li>
-                            <li className="flex items-start gap-2">
-                              <div className="w-1.5 h-1.5 rounded-full bg-purple-600 mt-1.5 flex-shrink-0"></div>
-                              <span>Remove duplicate rows (keep first occurrence)</span>
-                            </li>
-                            <li className="flex items-start gap-2">
-                              <div className="w-1.5 h-1.5 rounded-full bg-purple-600 mt-1.5 flex-shrink-0"></div>
-                              <span>Cap outliers using IQR method (threshold: 1.5)</span>
-                            </li>
-                          </ul>
-                        </div>
-                        <button
-                          onClick={handleAutoClean}
-                          disabled={loading || operationInProgress}
-                          className="flex items-center gap-2 px-6 py-3 bg-gradient-to-r from-purple-600 to-blue-600 text-white rounded-lg hover:from-purple-700 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-md font-semibold transition-all hover:shadow-lg"
-                        >
-                          {loading && operationInProgress === 'auto-clean' ? (
-                            <>
-                              <RefreshCw className="w-5 h-5 animate-spin" />
-                              Cleaning...
-                            </>
-                          ) : (
-                            <>
-                              <Zap className="w-5 h-5" />
-                              Auto-Clean Data
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-            
-                {/* Advanced Mode: Individual Operations */}
-                {showAdvanced && (
-                  <div className="space-y-4">
-                    {/* Missing Values */}
-                    <div className="bg-white rounded-xl border-2 border-gray-200 p-5 hover:border-blue-300 transition-colors">
-                      <div className="flex items-center gap-3 mb-4">
-                        <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center">
-                          <AlertTriangle className="w-5 h-5 text-blue-600" />
-                        </div>
-                        <h3 className="font-semibold text-gray-900 text-base">Missing Values</h3>
-                      </div>
-                  <div className="grid grid-cols-2 gap-3 mb-3">
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Imputation Method</label>
-                      <select
-                        value={cleaningConfig.missingMethod}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, missingMethod: e.target.value})}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      >
-                        <option value="mean">Mean (average)</option>
-                        <option value="median">Median (middle value)</option>
-                        <option value="mode">Mode (most frequent)</option>
-                        <option value="ffill">Forward fill</option>
-                        <option value="drop">Drop rows</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Drop Columns Threshold (%)</label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        value={cleaningConfig.missingThreshold * 100}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, missingThreshold: e.target.value / 100})}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">Drop columns with &gt;X% missing</p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={handleMissingValues}
-                    disabled={loading}
-                    className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 text-sm"
-                  >
-                    {loading && operationInProgress === 'missing' ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <CheckCircle className="w-4 h-4" />
-                    )}
-                    Apply Missing Value Handling
-                  </button>
-                </div>
-                
-                    {/* Duplicates */}
-                    <div className="bg-white rounded-xl border-2 border-gray-200 p-5 hover:border-red-300 transition-colors">
-                      <div className="flex items-center gap-3 mb-4">
-                        <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center">
-                          <Copy className="w-5 h-5 text-red-600" />
-                        </div>
-                        <h3 className="font-semibold text-gray-900 text-base">Duplicate Rows</h3>
-                      </div>
-                  <p className="text-sm text-gray-700 mb-3">
-                    Remove duplicate rows from your dataset (keeps first occurrence).
-                  </p>
-                  <button
-                    onClick={handleRemoveDuplicates}
-                    disabled={loading || qualityMetrics.duplicatePercentage === 0}
-                    className="flex items-center gap-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 text-sm"
-                  >
-                    {loading && operationInProgress === 'duplicates' ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Trash2 className="w-4 h-4" />
-                    )}
-                    Remove Duplicates
-                  </button>
-                </div>
-                
-                {/* Outliers */}
-                <div className="bg-white rounded-xl border-2 border-gray-200 p-5 hover:border-orange-300 transition-colors">
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="w-10 h-10 rounded-lg bg-orange-50 flex items-center justify-center">
-                      <TrendingUp className="w-5 h-5 text-orange-600" />
-                    </div>
-                    <h3 className="font-semibold text-gray-900 text-base">Outliers</h3>
-                  </div>
-                  <div className="grid grid-cols-2 gap-3 mb-3">
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Detection Method</label>
-                      <select
-                        value={cleaningConfig.outlierMethod}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, outlierMethod: e.target.value})}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      >
-                        <option value="iqr">IQR (Interquartile Range)</option>
-                        <option value="zscore">Z-Score</option>
-                      </select>
-                    </div>
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Threshold</label>
-                      <input
-                        type="number"
-                        min="0"
-                        max="5"
-                        step="0.1"
-                        value={cleaningConfig.outlierThreshold}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, outlierThreshold: parseFloat(e.target.value)})}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">1.5=mild, 3.0=extreme</p>
-                    </div>
-                  </div>
-                  <button
-                    onClick={handleOutliers}
-                    disabled={loading}
-                    className="flex items-center gap-2 px-4 py-2 bg-yellow-600 text-white rounded-lg hover:bg-yellow-700 disabled:opacity-50 text-sm"
-                  >
-                    {loading && operationInProgress === 'outliers' ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <TrendingUp className="w-4 h-4" />
-                    )}
-                    Handle Outliers
-                  </button>
-                </div>
-                
-                {/* Patient Record Aggregation */}
-                <div className="bg-white rounded-xl border-2 border-gray-200 p-5 hover:border-purple-300 transition-colors">
-                  <div className="flex items-center gap-3 mb-4">
-                    <div className="w-10 h-10 rounded-lg bg-purple-50 flex items-center justify-center">
-                      <Users className="w-5 h-5 text-purple-600" />
-                    </div>
-                    <div className="flex-1">
-                      <h3 className="font-semibold text-gray-900 text-base">Patient Record Consolidation</h3>
-                      <p className="text-xs text-gray-600 mt-0.5">Merge duplicate patient records (only if applicable)</p>
-                    </div>
-                  </div>
-                  
-                  <div className="bg-purple-50 rounded-lg p-3 mb-3">
-                    <div className="flex items-start gap-2">
-                      <Info className="w-4 h-4 text-purple-600 flex-shrink-0 mt-0.5" />
-                      <p className="text-xs text-gray-700">
-                        Consolidates multiple rows for same patient into single comprehensive record. 
-                        Only use if your dataset has duplicate patient entries.
-                      </p>
-                    </div>
-                  </div>
-                  
-                  <div className="grid grid-cols-2 gap-3 mb-3">
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Patient ID Column</label>
-                      <input
-                        type="text"
-                        value={cleaningConfig.patientIdColumn}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, patientIdColumn: e.target.value})}
-                        placeholder="patient_id"
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      />
-                      <p className="text-xs text-gray-500 mt-1">Column containing patient identifier</p>
-                    </div>
-                    <div>
-                      <label className="block text-sm text-gray-700 mb-1">Aggregation Strategy</label>
-                      <select
-                        value={cleaningConfig.aggregationStrategy}
-                        onChange={(e) => setCleaningConfig({...cleaningConfig, aggregationStrategy: e.target.value})}
-                        className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm"
-                      >
-                        <option value="latest">Latest (most recent record)</option>
-                        <option value="most_complete">Most Complete (fewest nulls)</option>
-                        <option value="merge">Merge (combine all values)</option>
-                      </select>
-                      <p className="text-xs text-gray-500 mt-1">How to merge duplicate records</p>
-                    </div>
-                  </div>
-                  
-                  <button
-                    onClick={handleAggregatePatients}
-                    disabled={loading}
-                    className="flex items-center gap-2 px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 disabled:opacity-50 text-sm"
-                  >
-                    {loading && operationInProgress === 'aggregation' ? (
-                      <RefreshCw className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Users className="w-4 h-4" />
-                    )}
-                    Consolidate Patient Records
-                  </button>
-                </div>
-                
-                {/* Undo Button */}
-                <div className="border-t pt-4">
-                  <button
-                    onClick={handleUndo}
-                    disabled={loading}
-                    className="flex items-center gap-2 px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 disabled:opacity-50 text-sm"
-                  >
-                    <RotateCcw className="w-4 h-4" />
-                    Undo All Changes
-                  </button>
-                </div>
-              </div>
-            )}
               </div>
             </div>
           </div>

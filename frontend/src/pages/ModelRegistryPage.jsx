@@ -23,7 +23,9 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import Toast, { useToast } from '../components/Toast';
 import ModelingStepsNav from '../components/ModelingStepsNav';
+import { ModelComparisonView } from './ModelComparisonPage';
 import PageHeader from '../components/PageHeader';
 import { mlAPI, authAPI } from '../services/api';
 import { trainingAPI } from '../services/api-complete';
@@ -84,6 +86,7 @@ const META_LEARNER_LABELS = {
 };
 
 export default function ModelRegistryPage() {
+  const { toast, showToast, dismissToast } = useToast();
   const navigate = useNavigate();
   const [user, setUser] = useState(null);
   
@@ -102,6 +105,9 @@ export default function ModelRegistryPage() {
   // Training progress state
   const [activeTrainingRun, setActiveTrainingRun] = useState(null);
 
+  // Top-level view: the model list ('models') or the embedded comparison tool
+  // ('compare'). Separate from `activeTab` (the category pills within the list).
+  const [view, setView] = useState('models');
   // Compare selection state
   const [compareSelection, setCompareSelection] = useState(new Set());
   const toggleCompare = (id) => setCompareSelection(prev => {
@@ -109,6 +115,10 @@ export default function ModelRegistryPage() {
     next.has(id) ? next.delete(id) : next.add(id);
     return next;
   });
+  // Stable array identity: only changes when the selection actually changes, so
+  // unrelated re-renders of the Compare tab don't re-trigger ModelComparisonView's
+  // preselect effect (which would re-fetch metrics and reset pagination).
+  const compareIds = useMemo(() => Array.from(compareSelection), [compareSelection]);
 
   // Fetch models from API and load user
   useEffect(() => {
@@ -231,7 +241,7 @@ export default function ModelRegistryPage() {
       setSelectedModel(modelId);
     } catch (err) {
       console.error('Error fetching model metrics:', err);
-      alert(`Failed to load detailed metrics: ${err.message}`);
+      showToast('warning', `Failed to load detailed metrics: ${err.message}`);
     }
   };
 
@@ -250,7 +260,7 @@ export default function ModelRegistryPage() {
       ));
     } catch (err) {
       console.error('Error toggling promotion:', err);
-      alert(`Failed to update promotion status: ${err.message}`);
+      showToast('warning', `Failed to update promotion status: ${err.message}`);
     }
   };
 
@@ -297,7 +307,8 @@ export default function ModelRegistryPage() {
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="h-screen flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #EBEBEE 0%, #E8E5F5 50%, #F0EDF8 100%)' }}>
+      <Toast toast={toast} onDismiss={dismissToast} />
+        <div className="h-screen flex items-center justify-center" style={{ background: '#FAFBFC' }}>
           <div className="text-center">
             <RefreshCw className="w-12 h-12 text-purple-primary animate-spin mx-auto mb-4" />
             <p className="text-sm text-gray-muted">Loading models from API...</p>
@@ -311,8 +322,8 @@ export default function ModelRegistryPage() {
   if (error) {
     return (
       <DashboardLayout>
-        <div className="h-screen flex items-center justify-center" style={{ background: 'linear-gradient(135deg, #EBEBEE 0%, #E8E5F5 50%, #F0EDF8 100%)' }}>
-          <div className="bg-white/80 backdrop-blur-sm border border-red-200 rounded-2xl p-8 max-w-md">
+        <div className="h-screen flex items-center justify-center" style={{ background: '#FAFBFC' }}>
+          <div className="bg-white border border-red-200 shadow-sm rounded-2xl p-8 max-w-md">
             <AlertCircle className="w-12 h-12 text-red-600 mx-auto mb-4" />
             <h3 className="font-syne text-lg font-bold text-black-text mb-2 text-center">Failed to Load Models</h3>
             <p className="text-sm text-gray-muted mb-4 text-center">{error}</p>
@@ -331,28 +342,44 @@ export default function ModelRegistryPage() {
 
   return (
     <DashboardLayout>
-      <div className="flex-1 flex flex-col" style={{ background: '#FFFFFF' }}>
+      <div className="flex-1 flex flex-col" style={{ background: '#FAFBFC' }}>
       <PageHeader title="Model Registry" subtitle="Registry" user={user} />
       <ModelingStepsNav />
-      <div className="min-h-screen flex flex-col" style={{ background: '#FFFFFF', zoom: 0.85 }}>
+      <div className="min-h-screen flex flex-col" style={{ background: '#FAFBFC', zoom: 0.78 }}>
         {/* Action Bar */}
-        <div className="px-6 py-4 bg-white/60 backdrop-blur-sm border-b border-white/40">
+        <div className="px-6 py-4 border-b border-gray-200">
           <div>
             <div className="flex items-center justify-between">
-              <div>
+              <div className="flex flex-col gap-2">
+                {/* View switch: browse models, or compare them side-by-side */}
+                <div className="inline-flex self-start rounded-lg border border-gray-200 bg-white p-0.5 text-sm font-medium">
+                  <button
+                    onClick={() => setView('models')}
+                    className={`flex items-center gap-2 px-4 py-1.5 rounded-md transition-colors ${view === 'models' ? 'bg-purple-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-100'}`}
+                  >
+                    <Layers className="w-4 h-4" /> Models
+                  </button>
+                  <button
+                    onClick={() => setView('compare')}
+                    className={`flex items-center gap-2 px-4 py-1.5 rounded-md transition-colors ${view === 'compare' ? 'bg-purple-primary text-white shadow-sm' : 'text-gray-500 hover:bg-gray-100'}`}
+                  >
+                    <BarChart3 className="w-4 h-4" /> Compare
+                  </button>
+                </div>
                 <p className="text-sm text-gray-muted">{models.length} model{models.length !== 1 ? 's' : ''} · {promotedCount} promoted</p>
               </div>
               <div className="flex items-center gap-3">
-                {/* Compare Selected — appears when ≥2 models ticked */}
-                {compareSelection.size >= 2 && (
+                {/* Compare Selected — jumps to the Compare tab with the ticked models */}
+                {view === 'models' && compareSelection.size >= 2 && (
                   <button
-                    onClick={() => navigate('/model-comparison', { state: { preselected: Array.from(compareSelection) } })}
+                    onClick={() => setView('compare')}
                     className="flex items-center gap-2 px-4 py-2.5 rounded-lg bg-purple-primary text-white hover:shadow-lg transition-all text-sm font-medium"
                   >
                     <BarChart3 className="w-4 h-4" />
                     Compare {compareSelection.size} →
                   </button>
                 )}
+                {view === 'models' && (
                 <button
                   onClick={fetchModels}
                   className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-purple-primary/20 bg-white/80 text-purple-primary hover:bg-purple-dim transition-colors text-sm font-medium"
@@ -360,6 +387,7 @@ export default function ModelRegistryPage() {
                   <RefreshCw className="w-4 h-4" />
                   Refresh
                 </button>
+                )}
               </div>
             </div>
 
@@ -393,8 +421,10 @@ export default function ModelRegistryPage() {
           </div>
         </div>
 
+        {view === 'models' && (
+        <>
         {/* Search — the primary way to find a model, so it gets the most visual weight */}
-        <div className="px-6 pt-5 pb-3 bg-white/40 backdrop-blur-sm">
+        <div className="px-6 pt-5 pb-3">
           <div className="flex items-center gap-3">
             <div className="flex-1 relative">
               <Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-purple-primary" />
@@ -419,7 +449,7 @@ export default function ModelRegistryPage() {
         </div>
 
         {/* Category tabs — one list at a time instead of two stacked sections */}
-        <div className="px-6 pb-4 bg-white/40 backdrop-blur-sm border-b border-white/40">
+        <div className="px-6 pb-4 border-b border-gray-200">
           <div className="flex items-center gap-2">
             {[
               { key: 'all', label: 'All Models', count: models.length },
@@ -444,27 +474,27 @@ export default function ModelRegistryPage() {
 
         {/* Content */}
         <div className="flex-1 p-6">
-          <div className="max-w-7xl mx-auto space-y-6">
+          <div className="w-full space-y-6">
             {filteredModels.length > 0 && (
               <div className="bg-white rounded-2xl border border-gray-200 shadow-sm overflow-hidden">
                 <table className="w-full text-sm">
                   <thead>
                     <tr className="border-b border-gray-200 bg-gray-50/80">
-                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Model</th>
-                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Composition</th>
+                      <th className="text-left px-4 py-3.5 font-bold text-gray-700 text-xs uppercase tracking-wider">Model</th>
+                      <th className="text-left px-4 py-3.5 font-bold text-gray-700 text-xs uppercase tracking-wider">Composition</th>
                       <th
-                        className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
+                        className="text-left px-4 py-3.5 font-bold text-gray-700 text-xs uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
                         onClick={() => toggleSort('date')}
                       >
                         Date {sortBy === 'date' && (sortDir === 'desc' ? '↓' : '↑')}
                       </th>
                       <th
-                        className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
+                        className="text-left px-4 py-3.5 font-bold text-gray-700 text-xs uppercase tracking-wider cursor-pointer select-none hover:text-purple-primary"
                         onClick={() => toggleSort('auc')}
                       >
                         AUC {sortBy === 'auc' && (sortDir === 'desc' ? '↓' : '↑')}
                       </th>
-                      <th className="text-left px-4 py-3 font-semibold text-gray-500 text-[11px] uppercase tracking-wider">Status</th>
+                      <th className="text-left px-4 py-3.5 font-bold text-gray-700 text-xs uppercase tracking-wider">Status</th>
                       <th className="px-4 py-3"></th>
                     </tr>
                   </thead>
@@ -491,7 +521,7 @@ export default function ModelRegistryPage() {
 
             {/* Empty State */}
             {models.length === 0 && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-12 text-center">
+              <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-12 text-center">
                 <Layers className="w-16 h-16 text-gray-300 mx-auto mb-4" />
                 <h3 className="font-syne text-lg font-bold text-black-text mb-2">No Models Found</h3>
                 <p className="text-sm text-gray-muted mb-6">Train your first model to get started</p>
@@ -507,7 +537,7 @@ export default function ModelRegistryPage() {
 
             {/* No Results from Filter */}
             {models.length > 0 && filteredModels.length === 0 && (
-              <div className="bg-white/80 backdrop-blur-sm border border-white/40 rounded-2xl p-8 text-center">
+              <div className="bg-white border border-gray-200 shadow-sm rounded-2xl p-8 text-center">
                 <Search className="w-12 h-12 text-gray-300 mx-auto mb-3" />
                 <h3 className="font-syne text-base font-bold text-black-text mb-1">No matching models</h3>
                 <p className="text-sm text-gray-muted">Try adjusting your search or filters</p>
@@ -515,6 +545,15 @@ export default function ModelRegistryPage() {
             )}
           </div>
         </div>
+        </>
+        )}
+
+        {/* Compare tab — the former Model Comparison page, embedded */}
+        {view === 'compare' && (
+          <div className="flex-1">
+            <ModelComparisonView embedded preselectedIds={compareIds} onBack={() => setView('models')} />
+          </div>
+        )}
       </div>
 
       {/* Model Details Modal */}

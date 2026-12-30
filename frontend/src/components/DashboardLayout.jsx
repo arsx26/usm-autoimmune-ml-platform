@@ -35,8 +35,11 @@ export default function DashboardLayout({ children }) {
   const [user, setUser] = useState(JSON.parse(localStorage.getItem('user') || '{}'));
   const [logoFailed, setLogoFailed] = useState(false);
   const [sidebarExpanded, setSidebarExpanded] = useState(() => {
+    // Default to EXPANDED (labels visible) for first-time users — an icon-only
+    // rail with no labels is a discoverability problem. Returning users keep
+    // whatever they last chose.
     const saved = localStorage.getItem('sidebarExpanded');
-    return saved ? JSON.parse(saved) : false;
+    return saved ? JSON.parse(saved) : true;
   });
 
   // Save sidebar state to localStorage and broadcast to modal whenever it changes
@@ -83,15 +86,14 @@ export default function DashboardLayout({ children }) {
       items: [
         { icon: Zap, label: 'Training Jobs', path: '/training', badge: null },
         { icon: Layers, label: 'Registry', path: '/models', badge: null },
-        { icon: BarChart3, label: 'Comparison', path: '/model-comparison', badge: null }
+        { icon: TrendingUp, label: 'Feature Importance', path: '/features', badge: null },
+        { icon: Eye, label: 'Explainability', path: '/explainability', badge: null }
       ]
     },
     {
       label: 'Clinical Insights',
       items: [
         { icon: ClipboardCheck, label: 'Clinical Review', path: '/review', badge: null },
-        { icon: Eye, label: 'Explainability', path: '/explainability', badge: null },
-        { icon: Upload, label: 'Predictions', path: '/batch-prediction', badge: null },
         { icon: Award, label: 'Patient Scoring', path: '/scorecard', badge: null }
       ]
     }
@@ -359,13 +361,13 @@ export default function DashboardLayout({ children }) {
 
       {/* Main content */}
       <div 
-        className="flex-1 flex flex-col transition-all duration-300 ease-out" 
+        className="flex-1 flex flex-col min-w-0 transition-all duration-300 ease-out"
         style={{ marginLeft: sidebarExpanded ? '200px' : '64px' }}
       >
         {/* Global Training Status Bar (appears on all pages when training is active) */}
         <TrainingStatusBar />
         
-        <div className="flex-1 flex flex-col overflow-hidden">{children}</div>
+        <div className="flex-1 flex flex-col min-w-0 overflow-hidden" style={{ background: '#FAFBFC' }}>{children}</div>
       </div>
 
       {/* AI Assistant Chatbot Widget */}

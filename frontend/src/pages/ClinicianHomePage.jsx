@@ -181,7 +181,7 @@ export default function ClinicianHomePage() {
 
                 <div className="relative">
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6D28D9] bg-white/70 backdrop-blur-sm border border-white/80 px-2.5 py-1 rounded-full shadow-sm">
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#6D28D9] bg-white border border-gray-200 shadow-sm px-2.5 py-1 rounded-full shadow-sm">
                       <Clock className="w-3 h-3" /> {featured.status === 'flagged' ? 'Needs another look' : 'Next for your review'}
                     </span>
                     {featured.suspicious && (
@@ -199,7 +199,7 @@ export default function ClinicianHomePage() {
                     <button onClick={() => navigate('/review')} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#6D28D9] text-white text-sm font-semibold hover:bg-[#5b21b6] transition-colors shadow-[0_6px_18px_rgba(109,40,217,0.3)]">
                       <ClipboardCheck className="w-4 h-4" /> Review & sign off
                     </button>
-                    <button onClick={() => navigate('/explainability')} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white/70 backdrop-blur-sm border border-white/80 text-slate-700 text-sm font-medium hover:bg-white transition-colors">
+                    <button onClick={() => navigate('/explainability')} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-white border border-gray-200 shadow-sm text-slate-700 text-sm font-medium hover:bg-white transition-colors">
                       Explain
                     </button>
                   </div>
@@ -306,23 +306,32 @@ export default function ClinicianHomePage() {
               )}
             </div>
 
-            {/* Model status */}
-            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5">
-              <div className="flex items-center justify-between mb-2">
-                <h3 className="font-display text-[15px] font-bold text-[#1E1B4B]">Patient scoring model</h3>
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Operational
-                </span>
-              </div>
-              {topModel ? (
-                <p className="text-[13px] text-slate-600 leading-snug">
-                  <strong className="text-[#1E1B4B]">{topModel.model_name || 'Current model'}</strong> — {topModel.auc_words || 'in use for patient scoring'}.
-                  {topModel.test_auc != null && topModel.test_auc >= 0.99 && (
-                    <span className="block mt-1 text-[#B45309] inline-flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> AUC 0.99 or higher.</span>
+            {/* Model status — flex-1 so this card's bottom edge lines up with
+                Recent activity's, instead of stopping short of it. */}
+            <div className="bg-white rounded-2xl border border-slate-200/80 shadow-sm p-5 flex-1 flex flex-col">
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <h3 className="font-display text-[15px] font-bold text-[#1E1B4B]">Patient scoring model</h3>
+                  {topModel ? (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#047857] bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                      <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" /> Operational
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-full">
+                      <span className="w-1.5 h-1.5 rounded-full bg-slate-400" /> Not ready
+                    </span>
                   )}
-                </p>
-              ) : <p className="text-[13px] text-slate-400">No model promoted yet.</p>}
-              <button onClick={() => navigate('/scorecard')} className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-[13px] font-medium hover:bg-slate-100 transition-colors">
+                </div>
+                {topModel ? (
+                  <p className="text-[13px] text-slate-600 leading-snug">
+                    <strong className="text-[#1E1B4B]">{topModel.model_name || 'Current model'}</strong> — {topModel.auc_words || 'in use for patient scoring'}.
+                    {topModel.test_auc != null && topModel.test_auc >= 0.99 && (
+                      <span className="block mt-1 text-[#B45309] inline-flex items-center gap-1"><AlertTriangle className="w-3 h-3" /> AUC 0.99 or higher.</span>
+                    )}
+                  </p>
+                ) : <p className="text-[13px] text-slate-400">No model promoted yet.</p>}
+              </div>
+              <button onClick={() => navigate('/scorecard')} className="mt-auto pt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 text-slate-700 text-[13px] font-medium hover:bg-slate-100 transition-colors">
                 <Award className="w-4 h-4" /> Score a patient
               </button>
             </div>

@@ -5,17 +5,23 @@
 import { useState, useEffect } from 'react';
 import { Download, Calendar, FileText, Brain, Clock, User, Database, RefreshCw, Search } from 'lucide-react';
 import DashboardLayout from '../components/DashboardLayout';
+import PageHeader from '../components/PageHeader';
+import Toast, { useToast } from '../components/Toast';
 import { predictionHistoryAPI } from '../services/api-complete';
+import { authAPI } from '../services/api';
 
 export default function PredictionsHistoryPage() {
+  const { toast, showToast, dismissToast } = useToast();
   const [predictions, setPredictions] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [downloading, setDownloading] = useState(null);
+  const [user, setUser] = useState(null);
 
   // Load predictions on mount
   useEffect(() => {
     fetchPredictions();
+    authAPI.getCurrentUser().then(setUser).catch(() => {});
   }, []);
 
   const fetchPredictions = async () => {
@@ -55,7 +61,7 @@ export default function PredictionsHistoryPage() {
       console.log('[PredictionsHistory] Download complete');
     } catch (error) {
       console.error('[PredictionsHistory] Download failed:', error);
-      alert('Failed to download predictions: ' + error.message);
+      showToast('warning', 'Failed to download predictions: ' + error.message);
     } finally {
       setDownloading(null);
     }
@@ -70,27 +76,11 @@ export default function PredictionsHistoryPage() {
 
   return (
     <DashboardLayout>
-      <div className="min-h-screen flex flex-col" style={{ zoom: 0.75 }}>
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 bg-white/60 backdrop-blur-sm border-b border-white/20">
-          <div>
-            <h1 className="font-syne text-lg font-bold text-black-text">Predictions History</h1>
-            <p className="text-xs text-gray-muted mt-0.5">
-              View and download all batch predictions
-            </p>
-          </div>
-          <button
-            onClick={fetchPredictions}
-            disabled={loading}
-            className="flex items-center gap-2 px-4 py-2 rounded-lg hover:bg-gray-50 transition-colors text-sm font-medium disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-        </div>
-
+      <Toast toast={toast} onDismiss={dismissToast} />
+      <PageHeader title="Predictions History" subtitle="View and download all batch predictions" user={user} />
+      <div className="min-h-screen flex flex-col" style={{ zoom: 0.78, background: '#FAFBFC' }}>
         {/* Stats Bar */}
-        <div className="px-6 py-4 bg-white/40 backdrop-blur-sm border-b border-white/20">
+        <div className="px-6 py-4 border-b border-gray-200">
           <div className="max-w-7xl mx-auto grid grid-cols-4 gap-4">
             <StatCard icon={FileText} label="Total Predictions" value={predictions.length} color="purple" />
             <StatCard 
@@ -115,9 +105,9 @@ export default function PredictionsHistoryPage() {
         </div>
 
         {/* Search Bar */}
-        <div className="px-6 py-4 bg-white/40 backdrop-blur-sm border-b border-white/20">
-          <div className="max-w-7xl mx-auto">
-            <div className="relative">
+        <div className="px-6 py-4 border-b border-gray-200">
+          <div className="max-w-7xl mx-auto flex items-center gap-3">
+            <div className="relative flex-1">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-muted" />
               <input
                 type="text"
@@ -127,6 +117,14 @@ export default function PredictionsHistoryPage() {
                 className="w-full pl-10 pr-4 py-2 rounded-lg border border-gray-200 focus:outline-none focus:ring-2 focus:ring-purple-primary/20 text-sm"
               />
             </div>
+            <button
+              onClick={fetchPredictions}
+              disabled={loading}
+              className="flex items-center gap-2 px-4 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 transition-colors text-sm font-medium disabled:opacity-50 flex-shrink-0"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
           </div>
         </div>
 
@@ -179,7 +177,7 @@ function StatCard({ icon: Icon, label, value, color }) {
   };
 
   return (
-    <div className="bg-white/60 backdrop-blur-sm rounded-xl p-4 border border-white/40">
+    <div className="bg-white rounded-xl p-4 border border-gray-200 shadow-sm">
       <div className="flex items-center gap-3">
         <div className={`p-2 rounded-lg ${colorClasses[color]}`}>
           <Icon className="w-5 h-5" />
@@ -217,7 +215,7 @@ function PredictionCard({ prediction, onDownload, isDownloading }) {
   };
 
   return (
-    <div className="bg-white/80 backdrop-blur-sm rounded-xl p-4 border border-white/60 hover:border-purple-primary/50 transition-all">
+    <div className="bg-white rounded-xl p-4 border border-gray-200 shadow-sm hover:border-purple-primary/50 transition-all">
       <div className="flex items-start justify-between">
         {/* Left: Info */}
         <div className="flex-1">
